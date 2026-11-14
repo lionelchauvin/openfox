@@ -1,15 +1,24 @@
 import { describe, it, expect } from 'vitest'
 import { spawn, execFile } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { terminateProcessTree } from './process-tree.js'
 
 function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
-    return true
   } catch {
     return false
   }
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      return stat[stat.lastIndexOf(')') + 2] !== 'Z'
+    } catch {
+      return false
+    }
+  }
+  return true
 }
 
 /**
