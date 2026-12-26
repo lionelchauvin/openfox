@@ -26,6 +26,7 @@ import type {
   PreparingToolCall,
   WorkflowExecutionStatus,
   EditContextRegion,
+  ChatDoneReason,
 } from '../../shared/types.js'
 import type { WorkflowWaitingPayload } from '../../shared/protocol.js'
 
@@ -280,6 +281,32 @@ export type TurnEvent =
       }
     }
   | {
+      type: 'context.compaction_started'
+      data: {
+        closedWindowId: string
+        newWindowId: string
+        subAgentId?: string
+        subAgentType?: string
+      }
+    }
+  | {
+      type: 'context.compaction_failed'
+      data: {
+        newWindowId: string
+        error: string
+        subAgentId?: string
+        subAgentType?: string
+      }
+    }
+  | {
+      type: 'context.compaction_cancelled'
+      data: {
+        newWindowId: string
+        subAgentId?: string
+        subAgentType?: string
+      }
+    }
+  | {
       type: 'file.read'
       data: {
         path: string
@@ -330,7 +357,7 @@ export type TurnEvent =
       type: 'chat.done'
       data: {
         messageId: string
-        reason: 'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done'
+        reason: ChatDoneReason
         stats?: MessageStats
         agentType?: 'sub-agent' // Set when this completion is from a sub-agent
       }
@@ -501,7 +528,7 @@ export interface TaskStats {
 
 export interface MessageStatsEntry {
   messageId: string
-  reason: 'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done'
+  reason: ChatDoneReason
   stats?: MessageStats
 }
 
@@ -520,6 +547,8 @@ export interface CompactionRecord {
   afterTokens: number
   summary: string
   timestamp: number
+  subAgentId?: string // Present when compaction is for a sub-agent scope
+  subAgentType?: string // Present when compaction is for a sub-agent scope
 }
 
 /**
@@ -535,7 +564,7 @@ export interface SnapshotMessage {
   preparingToolCalls?: PreparingToolCall[]
   formatRetries?: FormatRetry[]
   isComplete?: boolean
-  completeReason?: 'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done'
+  completeReason?: ChatDoneReason
   segments?: MessageSegment[]
   stats?: MessageStats
   timestamp: number

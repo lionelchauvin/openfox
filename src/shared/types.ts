@@ -483,7 +483,7 @@ export interface Attachment {
 }
 
 export type ChatDoneReason =
-  'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done'
+  'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done' | 'refusal'
 
 export interface Message {
   id: string

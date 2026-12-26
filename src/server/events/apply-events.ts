@@ -3,7 +3,7 @@
  * Extracted to avoid duplication between Message[] and SnapshotMessage[] contexts
  */
 
-import type { ToolCall, ToolResult, PreparingToolCall } from '../../shared/types.js'
+import type { ToolCall, ToolResult, PreparingToolCall, ChatDoneReason } from '../../shared/types.js'
 import type { TurnEvent } from './types.js'
 
 export interface FormatRetry {
@@ -12,9 +12,7 @@ export interface FormatRetry {
   timestamp: number
 }
 
-type CompleteReason = 'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done'
-
-function markComplete(msg: { isComplete?: boolean; completeReason?: CompleteReason }, reason: CompleteReason): void {
+function markComplete(msg: { isComplete?: boolean; completeReason?: ChatDoneReason }, reason: ChatDoneReason): void {
   msg.isComplete = true
   msg.completeReason = reason
 }
@@ -153,7 +151,7 @@ export function applyEvents<
     preparingToolCalls?: PreparingToolCall[]
     formatRetries?: FormatRetry[]
     isComplete?: boolean
-    completeReason?: 'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done'
+    completeReason?: ChatDoneReason
   },
 >(
   initialMessages: T[],

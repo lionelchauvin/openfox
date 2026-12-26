@@ -1,4 +1,4 @@
-import type { Criterion, SessionMode, SessionPhase, ContextState, Todo } from '../../shared/types.js'
+import type { Criterion, SessionMode, SessionPhase, ContextState, Todo, ChatDoneReason } from '../../shared/types.js'
 import { resolveDefaultAgentId } from '../agents/registry.js'
 import type {
   TurnEvent,
@@ -353,7 +353,7 @@ export function foldSessionState(
       case 'chat.done': {
         const data = event.data as {
           messageId: string
-          reason: 'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done'
+          reason: ChatDoneReason
           stats?: MessageStats
         }
         messageStats.push({
@@ -364,13 +364,7 @@ export function foldSessionState(
         break
       }
       case 'context.compacted': {
-        const data = event.data as {
-          closedWindowId: string
-          newWindowId: string
-          beforeTokens: number
-          afterTokens: number
-          summary: string
-        }
+        const data = event.data as Extract<TurnEvent, { type: 'context.compacted' }>['data']
         contextWindows.push({ ...data, timestamp: getTimestamp(event) })
         break
       }

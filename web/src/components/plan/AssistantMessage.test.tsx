@@ -97,6 +97,46 @@ describe('AssistantMessage', () => {
     expect(html).not.toContain('Interrupted')
   })
 
+  it('renders a refusal banner instead of the Aborted badge', () => {
+    const html = renderToStaticMarkup(
+      <AssistantMessage
+        message={{
+          id: 'assistant-1',
+          role: 'assistant',
+          content: 'Partial answer',
+          timestamp: '2024-01-01T00:00:00.000Z',
+          tokenCount: 0,
+          isStreaming: false,
+          partial: true,
+          completeReason: 'refusal',
+        }}
+      />,
+    )
+
+    expect(html).toContain('The model refused to respond to this request.')
+    expect(html).not.toContain('Aborted')
+  })
+
+  it('renders the truncated banner instead of the Aborted badge', () => {
+    const html = renderToStaticMarkup(
+      <AssistantMessage
+        message={{
+          id: 'assistant-1',
+          role: 'assistant',
+          content: 'Partial answer',
+          timestamp: '2024-01-01T00:00:00.000Z',
+          tokenCount: 0,
+          isStreaming: false,
+          partial: true,
+          completeReason: 'truncated',
+        }}
+      />,
+    )
+
+    expect(html).toContain('Response was truncated')
+    expect(html).not.toContain('Aborted')
+  })
+
   it('renders a collapsed toggle when showThinking is off', () => {
     thinkingBlockToggleMock.mockClear()
     render(

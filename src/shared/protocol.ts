@@ -15,6 +15,7 @@ import type {
   ContextState,
   Attachment,
   EditContextRegion,
+  ChatDoneReason,
 } from './types.js'
 import type { PluginNotification } from './plugin.js'
 
@@ -328,7 +329,7 @@ export interface ChatMessageUpdatedPayload {
 
 export interface ChatDonePayload {
   messageId: string
-  reason: 'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done'
+  reason: ChatDoneReason
   agentType?: 'sub-agent' // Set when this is a sub-agent completion
   stats?: {
     model: string

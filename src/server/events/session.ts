@@ -29,6 +29,7 @@ import type {
   Todo,
   MessageSegment,
   Attachment,
+  ChatDoneReason,
 } from '../../shared/types.js'
 import type { SessionSnapshot, SnapshotMessage, ReadFileEntry } from './types.js'
 import { getEventStore } from './store.js'
@@ -731,12 +732,7 @@ export function emitContextState(
 /**
  * Emit chat done
  */
-export function emitChatDone(
-  sessionId: string,
-  messageId: string,
-  reason: 'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done',
-  stats?: MessageStats,
-): void {
+export function emitChatDone(sessionId: string, messageId: string, reason: ChatDoneReason, stats?: MessageStats): void {
   const eventStore = getEventStore()
   eventStore.append(sessionId, {
     type: 'chat.done',

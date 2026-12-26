@@ -41,7 +41,7 @@ import type {
   QueuedMessage,
 } from '../../shared/protocol.js'
 import type { GitStatusPayload } from '../../shared/protocol.js'
-import type { MetadataEntry } from '../../shared/types.js'
+import type { MetadataEntry, ChatDoneReason } from '../../shared/types.js'
 import { isClientMessage, createServerMessage } from '../../shared/protocol.js'
 import type {
   Project,
@@ -291,7 +291,7 @@ export function createChatMessageUpdatedMessage(
 
 export function createChatDoneMessage(
   messageId: string,
-  reason: 'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done',
+  reason: ChatDoneReason,
   stats?: ChatDonePayload['stats'],
   agentType?: 'sub-agent',
 ): ServerMessage<ChatDonePayload> {

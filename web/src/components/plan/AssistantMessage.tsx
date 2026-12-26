@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import type { Message, MessageSegment, ToolCall, PreparingToolCall } from '@shared/types.js'
+import type { Message, MessageSegment, ToolCall, PreparingToolCall, ChatDoneReason } from '@shared/types.js'
 import { Markdown } from '../shared/Markdown'
 import { ThinkingBlockToggle } from '../shared/ThinkingBlockToggle'
 import { useT } from '../../hooks/useT'
@@ -27,6 +27,10 @@ interface AssistantMessageProps {
   showThinking?: boolean
   showVerboseToolOutput?: boolean
   sessionId?: string
+}
+
+function hasSpecificPartialBanner(reason: ChatDoneReason | undefined): boolean {
+  return reason === 'truncated' || reason === 'refusal'
 }
 
 // Display element types for rendering
@@ -360,7 +364,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           }
         })}
 
-        {message.partial && (
+        {message.partial && !hasSpecificPartialBanner(message.completeReason) && (
           <div className="flex items-center gap-1.5 text-[10px] text-accent-warning mt-1">
             <WarningSmallIcon />
             <span>{t({ en: 'Aborted', fr: 'Interrompu' })}</span>
@@ -374,6 +378,18 @@ export const AssistantMessage = memo(function AssistantMessage({
               {t({
                 en: 'Response was truncated — the model ran out of output tokens.',
                 fr: 'Réponse tronquée — le modèle a épuisé ses jetons de sortie.',
+              })}
+            </span>
+          </div>
+        )}
+
+        {message.completeReason === 'refusal' && (
+          <div className="flex items-center gap-1.5 text-[10px] text-accent-warning mt-1">
+            <WarningSmallIcon />
+            <span>
+              {t({
+                en: 'The model refused to respond to this request.',
+                fr: 'Le modèle a refusé de répondre à cette demande.',
               })}
             </span>
           </div>
