@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest'
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { Config } from '../shared/types.js'
 import {
   requiresAuth,
@@ -12,6 +13,8 @@ import {
   loadServerAuthConfig,
   getAuthConfig,
   hashPassword,
+  consumeLoginClaim,
+  clearLoginClaim,
 } from './auth.js'
 import { setRuntimeConfig } from './runtime-config.js'
 
@@ -19,6 +22,7 @@ vi.mock('node:fs/promises', () => ({
   readFile: vi.fn(),
   writeFile: vi.fn(),
   mkdir: vi.fn(),
+  rm: vi.fn(),
 }))
 
 describe('auth', () => {
@@ -523,6 +527,66 @@ describe('auth', () => {
       const publicKeyObj = await import('node:crypto').then((c) => c.createPublicKey(privateKey))
       const exportedPublicKey = publicKeyObj.export({ type: 'spki', format: 'pem' })
       expect(verify.verify(exportedPublicKey, token!, 'base64')).toBe(true)
+    })
+  })
+
+  describe('login claim', () => {
+    const claimPath = join(process.cwd(), 'e2e', '.openfox-test', 'acp-login-claim.json')
+
+    async function setupClaim(overrides: { expiresAt?: number; token?: string } = {}): Promise<void> {
+      const { privateKey, publicKey } = await import('node:crypto').then((c) =>
+        c.generateKeyPairSync('rsa', {
+          modulusLength: 2048,
+          privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+          publicKeyEncoding: { type: 'spki', format: 'pem' },
+        }),
+      )
+
+      const encryptedPassword = await import('node:crypto').then((c) =>
+        c
+          .publicEncrypt(
+            { key: publicKey, padding: c.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' },
+            Buffer.from('secret'),
+          )
+          .toString('base64'),
+      )
+
+      const sign = await import('node:crypto').then((c) => {
+        const s = c.createSign('SHA256')
+        s.update(hashPassword('secret'))
+        s.end()
+        return s.sign(privateKey, 'base64')
+      })
+
+      vi.mocked(readFile)
+        .mockResolvedValueOnce(JSON.stringify({ strategy: 'network', encryptedPassword }))
+        .mockResolvedValueOnce(JSON.stringify({ token: sign, expiresAt: Date.now() + 60_000, ...overrides }))
+        .mockResolvedValueOnce(privateKey)
+
+      await loadServerAuthConfig()
+    }
+
+    it('consumeLoginClaim validates the claim and deletes it (single use)', async () => {
+      await setupClaim()
+      expect(await consumeLoginClaim()).toBe(true)
+      expect(rm).toHaveBeenCalledWith(claimPath, { force: true })
+    })
+
+    it('consumeLoginClaim rejects an expired claim and keeps the file', async () => {
+      await setupClaim({ expiresAt: Date.now() - 1000 })
+      expect(await consumeLoginClaim()).toBe(false)
+      expect(rm).not.toHaveBeenCalled()
+    })
+
+    it('consumeLoginClaim rejects a claim with an invalid token', async () => {
+      await setupClaim({ token: 'not-a-valid-token' })
+      expect(await consumeLoginClaim()).toBe(false)
+      expect(rm).not.toHaveBeenCalled()
+    })
+
+    it('clearLoginClaim deletes the claim file', async () => {
+      await clearLoginClaim()
+      expect(rm).toHaveBeenCalledWith(claimPath, { force: true })
     })
   })
 })

@@ -32,6 +32,15 @@ export function getAuthKeyPath(mode: Mode): string {
   return join(getGlobalConfigDir(mode), 'auth.key')
 }
 
+/**
+ * Claim written by `openfox --login` and read by the ACP server to
+ * authenticate a connection out-of-band — both sides must resolve it through
+ * this single helper so the write and read paths can never diverge.
+ */
+export function getAcpLoginClaimPath(mode: Mode): string {
+  return join(getGlobalConfigDir(mode), 'acp-login-claim.json')
+}
+
 export function getGlobalDataDir(mode: Mode): string {
   const suffix = mode === 'development' ? '-dev' : ''
   const home = homedir()

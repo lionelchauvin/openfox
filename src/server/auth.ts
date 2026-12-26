@@ -1,33 +1,25 @@
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { join, dirname, basename } from 'node:path'
+import { readFile, writeFile, mkdir, rm } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { createHash, privateDecrypt, createPublicKey, constants } from 'node:crypto'
+import {
+  getAuthConfigPath as getSharedAuthConfigPath,
+  getAuthKeyPath as getSharedAuthKeyPath,
+  getAcpLoginClaimPath,
+} from '../cli/paths.js'
 import { getRuntimeConfig } from './runtime-config.js'
 import type { Mode } from '../cli/main.js'
 
-function getAuthConfigPath(): string {
+function getAuthMode(): Mode {
   const configDir = getRuntimeConfig()
-  const mode: Mode =
-    configDir.mode === 'development' ? 'development' : configDir.mode === 'test' ? 'test' : 'production'
+  return configDir.mode === 'development' ? 'development' : configDir.mode === 'test' ? 'test' : 'production'
+}
 
-  if (mode === 'test') {
-    const cwd = process.cwd()
-    const base = basename(cwd) === 'e2e' ? cwd : join(cwd, 'e2e')
-    const testAuthPath = join(base, '.openfox-test', 'auth.json')
-    return testAuthPath
-  }
-
-  const home = process.env['HOME'] || process.env['USERPROFILE'] || ''
-  const basePath = process.env['XDG_CONFIG_HOME'] || `${home}/.config`
-
-  const suffix = mode === 'development' ? '-dev' : ''
-
-  return `${basePath}/openfox${suffix}/auth.json`
+function getAuthConfigPath(): string {
+  return getSharedAuthConfigPath(getAuthMode())
 }
 
 function getKeyPath(): string {
-  const authPath = getAuthConfigPath()
-  const dir = dirname(authPath)
-  return join(dir, 'auth.key')
+  return getSharedAuthKeyPath(getAuthMode())
 }
 
 export interface AuthConfig {
@@ -172,6 +164,63 @@ export async function currentSessionToken(): Promise<string | null> {
   const decrypted = decryptPassword(privateKey, auth.encryptedPassword)
   if (!decrypted) return null
   return await tokenFromPassword(decrypted.toString())
+}
+
+export const ACP_LOGIN_CLAIM_TTL_MS = 10 * 60 * 1000
+
+export interface AcpLoginClaim {
+  token: string
+  expiresAt: number
+}
+
+function getLoginClaimPath(): string {
+  return getAcpLoginClaimPath(getAuthMode())
+}
+
+/**
+ * Validate the claim written by the interactive `openfox --login` flow: the
+ * token must be a valid session token for the stored password and the claim
+ * must not be expired. Used to authenticate ACP connections after a terminal
+ * login, since the ACP authenticate request carries no credentials field.
+ */
+export async function isValidLoginClaim(): Promise<boolean> {
+  try {
+    const raw = await readFile(getLoginClaimPath(), 'utf-8')
+    const claim = JSON.parse(raw) as Partial<AcpLoginClaim>
+    if (typeof claim.token !== 'string' || typeof claim.expiresAt !== 'number') {
+      return false
+    }
+    if (claim.expiresAt < Date.now()) {
+      return false
+    }
+    return await isValidToken(claim.token)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Delete the claim file. Called on logout so a still-valid claim cannot
+ * silently re-authenticate a reconnecting client.
+ */
+export async function clearLoginClaim(): Promise<void> {
+  try {
+    await rm(getLoginClaimPath(), { force: true })
+  } catch {
+    // Best effort — a missing or unreadable claim is already inert
+  }
+}
+
+/**
+ * Validate and delete the claim in one step: a login claim is single-use, so
+ * a logout followed by a reconnect cannot pick the same claim up again.
+ */
+export async function consumeLoginClaim(): Promise<boolean> {
+  if (!(await isValidLoginClaim())) {
+    return false
+  }
+  await clearLoginClaim()
+  return true
 }
 
 export async function isValidToken(token: string): Promise<boolean> {
