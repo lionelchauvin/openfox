@@ -3,6 +3,7 @@ import { select, password, isCancel, cancel } from '@clack/prompts'
 import { generateKeyPairSync } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { cliT, setCliMode } from './i18n.js'
+import { logger } from '../server/utils/logger.js'
 
 export type Mode = 'production' | 'development' | 'test'
 
@@ -31,6 +32,10 @@ Commands:
 Options:
   -p, --port <number>     Specify port (default: 10369 for prod, 10469 for dev)
   --no-browser            Don't open browser on start
+  --acp                   Run the server in ACP (Agent Client Protocol) mode
+  --login                 Authenticate ACP connections (verify the server password, or set one if none is configured)
+  --client-workspace <path> Map client paths to server workspace (e.g., /home/user/project -> /workspace/project)
+  --server-workspace <path> Server workspace prefix (default: /workspace; only takes effect with --client-workspace)
   -h, --help              Show this help message
   -v, --version           Show version number
 `,
@@ -56,6 +61,10 @@ Commandes :
 Options :
   -p, --port <nombre>    Spécifier le port (défaut : 10369 pour prod, 10469 pour dev)
   --no-browser           Ne pas ouvrir le navigateur au démarrage
+  --acp                  Lancer le serveur en mode ACP (Agent Client Protocol)
+  --login                Authentifier les connexions ACP (vérifier le mot de passe du serveur, ou le définir s’il n’est pas encore configuré)
+  --client-workspace <path> Cartographier les chemins client vers l'espace de travail du serveur (ex. /home/user/project -> /workspace/project)
+  --server-workspace <path> Préfixe de l'espace de travail du serveur (défaut : /workspace ; n'a d'effet qu'avec --client-workspace)
   -h, --help             Afficher ce message d’aide
   -v, --version          Afficher le numéro de version
 `,
@@ -195,6 +204,10 @@ export async function runCli(options: { mode: Mode }): Promise<void> {
       port: { type: 'string', short: 'p' },
       password: { type: 'string' },
       'no-browser': { type: 'boolean' },
+      acp: { type: 'boolean' },
+      login: { type: 'boolean' },
+      'client-workspace': { type: 'string' },
+      'server-workspace': { type: 'string' },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
       service: { type: 'boolean' },
@@ -221,6 +234,21 @@ export async function runCli(options: { mode: Mode }): Promise<void> {
 
   if (values.help && !command) {
     printHelp()
+    process.exit(0)
+  }
+
+  if (values.login) {
+    if (command) {
+      console.error(
+        cliT({
+          en: '--login cannot be combined with a command',
+          fr: '--login ne peut pas être combiné avec une commande',
+        }),
+      )
+      process.exit(1)
+    }
+    const { runLoginCommand } = await import('./login.js')
+    await runLoginCommand(mode)
     process.exit(0)
   }
 
@@ -282,7 +310,6 @@ export async function runCli(options: { mode: Mode }): Promise<void> {
       }
       break
     }
-
     default: {
       // Check if config exists - only prompt network setup on first install
       const { configFileExists } = await import('./config.js')
@@ -292,11 +319,33 @@ export async function runCli(options: { mode: Mode }): Promise<void> {
         await runNetworkSetup(mode)
       }
 
-      const { runServe } = await import('./serve.js')
-      const serveOptions: { mode: Mode; port?: number; openBrowser?: boolean } = { mode }
-      if (values.port) serveOptions.port = parseInt(values.port)
+      const { runServe, runAcpServe } = await import('./serve.js')
+      const serveOptions: {
+        mode: Mode
+        port?: number
+        openBrowser?: boolean
+        acp?: boolean
+        clientWorkspace?: string
+        serverWorkspace?: string
+      } = { mode }
+      if (values.port) serveOptions.port = parseInt(values.port as string)
       if (values['no-browser'] === true) serveOptions.openBrowser = false
-      await runServe(serveOptions)
+      if (values.acp === true) serveOptions.acp = true
+      if (values['client-workspace']) serveOptions.clientWorkspace = values['client-workspace']
+      if (values['server-workspace']) serveOptions.serverWorkspace = values['server-workspace']
+      if (serveOptions.serverWorkspace && !serveOptions.clientWorkspace) {
+        logger.warn(
+          cliT({
+            en: '--server-workspace is set without --client-workspace; no path remapping will occur',
+            fr: '--server-workspace est défini sans --client-workspace ; aucune recartographie de chemin n’aura lieu',
+          }),
+        )
+      }
+      if (serveOptions.acp) {
+        await runAcpServe(serveOptions)
+      } else {
+        await runServe(serveOptions)
+      }
     }
   }
 }

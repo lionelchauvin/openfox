@@ -57,12 +57,15 @@ openfox provider remove   # Remove provider
 
 ## CLI Options
 
-| Option                | Description                 | Default       |
-| --------------------- | --------------------------- | ------------- |
-| `-p, --port <number>` | Specify server port         | 10369         |
-| `--no-browser`        | Don't open browser on start | Opens browser |
-| `-h, --help`          | Show help message           | -             |
-| `-v, --version`       | Show version number         | -             |
+| Option                      | Description                                                                               | Default       |
+| --------------------------- | ----------------------------------------------------------------------------------------- | ------------- |
+| `-p, --port <number>`       | Specify server port                                                                       | 10369         |
+| `--no-browser`              | Don't open browser on start                                                               | Opens browser |
+| `--acp`                     | Run the server in ACP (Agent Client Protocol) mode                                        | -             |
+| `--client-workspace <path>` | Map client paths to server workspace (e.g., `/home/user/project` -> `/workspace/project`) | -             |
+| `--server-workspace <path>` | Server workspace prefix (only takes effect with `--client-workspace`)                     | `/workspace`  |
+| `-h, --help`                | Show help message                                                                         | -             |
+| `-v, --version`             | Show version number                                                                       | -             |
 
 ## Requirements
 
