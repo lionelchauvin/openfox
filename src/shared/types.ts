@@ -482,6 +482,9 @@ export interface Attachment {
   pdfContent?: string // Enriched PDF content (text + image descriptions) for non-vision models
 }
 
+export type ChatDoneReason =
+  'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done'
+
 export interface Message {
   id: string
   role: MessageRole
@@ -500,7 +503,7 @@ export interface Message {
   segments?: MessageSegment[] // Preserves streaming order: text/thinking chunks + tool call refs
   stats?: MessageStats // LLM performance stats for this response
   partial?: boolean // true if message was interrupted mid-stream
-  completeReason?: 'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done' // How the message ended
+  completeReason?: ChatDoneReason // How the message ended
   isSystemGenerated?: boolean // true for auto-injected messages (retry prompts, etc.)
   isStreaming?: boolean // true while assistant is still generating
   messageKind?: 'correction' | 'auto-prompt' | 'context-reset' | 'task-completed' | 'workflow-started' | 'command' // Visual styling hint for system-generated messages
@@ -754,6 +757,7 @@ export interface FileReadEntry {
   hash: string // SHA-256 hash of file content when read
   readAt: string // ISO timestamp of when file was read
   relPath?: string // repo-relative path, enables cross-workspace read matching
+  clientSourced?: boolean // content came from the ACP client (unsaved editor state), local hash not comparable
 }
 
 export interface ExecutionState {
@@ -978,6 +982,10 @@ export interface Config {
   defaultAgent?: string | undefined
   /** Disable automatic session title generation */
   disableAutoSessionTitle?: boolean
+  /** Map client paths to server workspace (e.g., /home/user/project -> /workspace/project) */
+  clientWorkspace?: string
+  /** Server-side workspace prefix (defaults to /workspace) */
+  serverWorkspace?: string
   /** Override path for the global config file (used for test isolation) */
   globalConfigPath?: string
   /** MCP server configurations */
