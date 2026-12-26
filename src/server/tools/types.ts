@@ -7,6 +7,11 @@ import type { SessionManager } from '../session/manager.js'
 import type { LLMClientWithModel } from '../llm/client.js'
 import type { ProviderManager } from '../provider-manager.js'
 
+export interface ClientFsDelegate {
+  readTextFile?: (params: { sessionId: string; path: string; line?: number; limit?: number }) => Promise<string>
+  writeTextFile?: (params: { sessionId: string; path: string; content: string }) => Promise<void>
+}
+
 export interface ToolContext {
   workdir: string
   sessionId: string
@@ -14,6 +19,7 @@ export interface ToolContext {
   sessionManager: SessionManager // Injected dependency (replaces singleton import)
   dangerLevel?: DangerLevel // When 'dangerous', bypass path confirmations
   nightMode?: boolean // Unattended session: blocking prompts auto-resolve (ask_user answered, confirmations resolved by danger level)
+  askUserPlainText?: boolean // Client cannot answer a modal (no ACP form elicitation): ask_user resolves with a plain-text instruction
   isSubAgent?: boolean // When true, sub-agent path restrictions apply (deny outside workdir unless dangerous)
   signal?: AbortSignal | undefined // For cancelling long-running operations (e.g., shell commands)
   onProgress?: ((message: string) => void) | undefined
@@ -25,6 +31,7 @@ export interface ToolContext {
   permittedActions?: Record<string, string[]> | undefined // Map of tool name -> allowed actions (e.g., { criterion: ['pass', 'fail'] })
   toolCallId?: string // ID of the tool call being executed (for matching confirmations)
   agentTimeout?: number // User-configured max tool timeout from config.agent.toolTimeout
+  clientFs?: ClientFsDelegate | undefined // ACP client filesystem delegate (fs/read_text_file, fs/write_text_file)
 }
 
 export interface Tool {

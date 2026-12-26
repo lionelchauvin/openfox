@@ -18,6 +18,7 @@ import type {
   ToolResult,
   Attachment,
   TokenUsage,
+  ChatDoneReason,
 } from '../../shared/types.js'
 import type { RequestContextMessage } from '../chat/request-context.js'
 import type { LLMClientWithModel } from '../llm/client.js'
@@ -972,7 +973,7 @@ export function createToolResultEvent(messageId: string, toolCallId: string, res
  */
 export function createChatDoneEvent(
   messageId: string,
-  reason: 'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done',
+  reason: ChatDoneReason,
   stats?: MessageStats,
   agentType?: 'sub-agent',
 ): TurnEvent {

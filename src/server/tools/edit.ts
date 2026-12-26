@@ -3,9 +3,9 @@ import { relative } from 'node:path'
 import type { Diagnostic, EditContextRegion } from '../../shared/types.js'
 import { createTool } from './tool-helpers.js'
 import { formatDiagnosticsForLLM, appendLspInstallHint } from './diagnostics.js'
-import { validateFileForWrite, computeFileHash } from './file-tracker.js'
+import { validateFileForWrite, computeFileHash, computeContentHash } from './file-tracker.js'
 import { extractEditContext } from '../../shared/edit-context.js'
-import { detectEncoding, decodeContent, encodeContent } from '../utils/encoding.js'
+import { detectEncoding, decodeContent, encodeContent, isBinaryText } from '../utils/encoding.js'
 
 // Per-file mutex to serialize parallel edits on the same file.
 // Prevents the read-modify-write race condition where concurrent edits
@@ -121,15 +121,45 @@ export const editFileTool = createTool<EditFileArgs>(
       }
       // jscpd:ignore-end
 
-      let rawBuffer: Buffer
-      try {
-        rawBuffer = await readFile(fullPath)
-      } catch {
-        return helpers.error(`File not found: ${args.path}`)
+      const clientFs = context.clientFs
+      const clientReadTextFile = clientFs?.readTextFile
+      const clientWriteTextFile = clientFs?.writeTextFile
+
+      // The ACP client owns the filesystem — read through it when both
+      // capabilities are advertised; binary content falls back to local
+      let clientContent: string | undefined
+      if (clientReadTextFile && clientWriteTextFile) {
+        try {
+          const read = await clientReadTextFile({
+            sessionId: context.sessionId,
+            path: fullPath,
+          })
+          if (!isBinaryText(read)) {
+            clientContent = read
+          }
+        } catch {
+          // Client read failed — fall through to local read
+        }
       }
 
-      const { encoding, bomSize } = detectEncoding(rawBuffer)
-      const content = decodeContent(rawBuffer, encoding)
+      let content: string
+      let encoding = 'utf-8'
+      let bomSize = 0
+      if (clientContent !== undefined) {
+        content = clientContent
+      } else {
+        let rawBuffer: Buffer
+        try {
+          rawBuffer = await readFile(fullPath)
+        } catch {
+          return helpers.error(`File not found: ${args.path}`)
+        }
+        const detected = detectEncoding(rawBuffer)
+        encoding = detected.encoding
+        bomSize = detected.bomSize
+        content = decodeContent(rawBuffer, encoding)
+      }
+      const fromClient = clientContent !== undefined
       const fileLineEnding = detectLineEnding(content)
       const normalizedContent = normalizeToLF(content)
       const normalizedOldString = normalizeToLF(args.old_string)
@@ -202,8 +232,16 @@ export const editFileTool = createTool<EditFileArgs>(
         fileLineEnding === 'crlf' ? '\r\n' : fileLineEnding === 'cr' ? '\r' : '\n',
       )
 
-      const encoded = encodeContent(restoredContent, encoding, bomSize > 0)
-      await writeFile(fullPath, encoded)
+      if (fromClient && clientWriteTextFile) {
+        await clientWriteTextFile({
+          sessionId: context.sessionId,
+          path: fullPath,
+          content: restoredContent,
+        })
+      } else {
+        const encoded = encodeContent(restoredContent, encoding, bomSize > 0)
+        await writeFile(fullPath, encoded)
+      }
 
       let output = `Successfully replaced ${replaceAll ? occurrences : 1} occurrence(s) in ${args.path}`
       let diagnostics: Diagnostic[] = []
@@ -223,9 +261,24 @@ export const editFileTool = createTool<EditFileArgs>(
         output = appendLspInstallHint(output, context.lspManager, fullPath)
       }
 
-      const newHash = await computeFileHash(fullPath)
-      if (newHash) {
-        context.sessionManager.updateFileHash(context.sessionId, fullPath, newHash, relative(context.workdir, fullPath))
+      if (fromClient) {
+        context.sessionManager.updateFileHash(
+          context.sessionId,
+          fullPath,
+          computeContentHash(restoredContent),
+          relative(context.workdir, fullPath),
+          { clientSourced: true },
+        )
+      } else {
+        const newHash = await computeFileHash(fullPath)
+        if (newHash) {
+          context.sessionManager.updateFileHash(
+            context.sessionId,
+            fullPath,
+            newHash,
+            relative(context.workdir, fullPath),
+          )
+        }
       }
 
       return helpers.success(output, false, {

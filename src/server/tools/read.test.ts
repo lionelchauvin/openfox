@@ -103,6 +103,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 // Mock file-tracker
 vi.mock('./file-tracker.js', () => ({
   computeFileHash: vi.fn().mockResolvedValue('test-hash'),
+  computeContentHash: vi.fn().mockReturnValue('client-content-hash'),
 }))
 
 import { readFile, stat, readdir } from 'node:fs/promises'
@@ -549,5 +550,93 @@ describe('readFileTool - Image Support', () => {
       expect(result.success).toBe(false)
       expect(result.error).toContain('Failed to read PDF')
     })
+  })
+})
+
+describe('readFileTool - ACP client filesystem', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  const makeClientContext = (clientFs: ToolContext['clientFs']): ToolContext => ({
+    ...mockContext,
+    clientFs,
+  })
+
+  it('reads through the client delegate and records the read as client-sourced', async () => {
+    const readTextFile = vi.fn().mockResolvedValue('line 1\nline 2\nline 3')
+    const context = makeClientContext({ readTextFile })
+
+    const result = await readFileTool.execute({ path: 'test.ts' }, context)
+
+    expect(result.success).toBe(true)
+    expect(result.output).toBe('line 1\nline 2\nline 3')
+    expect(readTextFile).toHaveBeenCalledWith({ sessionId: 'test-session', path: resolve('/test/workdir/test.ts') })
+    // The local filesystem is never touched when the client serves the read
+    expect(stat).not.toHaveBeenCalled()
+    expect(readFile).not.toHaveBeenCalled()
+    expect(mockSessionManager.recordFileRead).toHaveBeenCalledWith(
+      'test-session',
+      resolve('/test/workdir/test.ts'),
+      'client-content-hash',
+      'test.ts',
+      { clientSourced: true },
+    )
+    expect(result.metadata?.['encoding']).toBe('utf-8')
+    expect(result.metadata?.['lineCount']).toBe(3)
+    expect(result.metadata?.['startLine']).toBe(1)
+    expect(result.metadata?.['endLine']).toBe(3)
+  })
+
+  it('slices client content locally with offset and limit and reports the true total', async () => {
+    const readTextFile = vi.fn().mockResolvedValue('line 1\nline 2\nline 3\nline 4\nline 5')
+    const context = makeClientContext({ readTextFile })
+
+    const result = await readFileTool.execute({ path: 'test.ts', offset: 2, limit: 2 }, context)
+
+    expect(result.success).toBe(true)
+    expect(result.output).toContain('line 2')
+    expect(result.output).toContain('line 3')
+    expect(result.output).not.toContain('line 4')
+    expect(result.output).toContain('[Showing lines 2-3 of 5 total. Use offset to read more.]')
+    expect(result.metadata?.['startLine']).toBe(2)
+    expect(result.metadata?.['endLine']).toBe(3)
+    expect(result.metadata?.['lineCount']).toBe(5)
+    // Full content is requested so the footer can report the true total
+    expect(readTextFile).toHaveBeenCalledWith({ sessionId: 'test-session', path: resolve('/test/workdir/test.ts') })
+  })
+
+  it('falls back to the local read when the client request fails', async () => {
+    const readTextFile = vi.fn().mockRejectedValue(new Error('client unavailable'))
+    const textBuffer = Buffer.from('local line 1\nlocal line 2', 'utf-8')
+    vi.mocked(readFile).mockResolvedValue(textBuffer)
+    vi.mocked(stat).mockResolvedValue({ isDirectory: () => false, size: textBuffer.length } as any)
+    const context = makeClientContext({ readTextFile })
+
+    const result = await readFileTool.execute({ path: 'test.ts' }, context)
+
+    expect(result.success).toBe(true)
+    expect(result.output).toContain('local line 1')
+    expect(readFile).toHaveBeenCalled()
+    expect(mockSessionManager.recordFileRead).toHaveBeenCalledWith(
+      'test-session',
+      resolve('/test/workdir/test.ts'),
+      'test-hash',
+      'test.ts',
+    )
+  })
+
+  it('falls back to the local read when the client returns binary content', async () => {
+    const readTextFile = vi.fn().mockResolvedValue('binary\u0000content')
+    const textBuffer = Buffer.from('text fallback', 'utf-8')
+    vi.mocked(readFile).mockResolvedValue(textBuffer)
+    vi.mocked(stat).mockResolvedValue({ isDirectory: () => false, size: textBuffer.length } as any)
+    const context = makeClientContext({ readTextFile })
+
+    const result = await readFileTool.execute({ path: 'test.ts' }, context)
+
+    expect(result.success).toBe(true)
+    expect(result.output).toContain('text fallback')
+    expect(readFile).toHaveBeenCalled()
   })
 })

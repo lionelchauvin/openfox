@@ -1,6 +1,6 @@
 import type { ToolCall, ToolResult } from '../../shared/types.js'
 import type { SessionManager } from '../session/index.js'
-import type { ToolContext, ToolRegistry } from '../tools/types.js'
+import type { ToolContext, ToolRegistry, ClientFsDelegate } from '../tools/types.js'
 import type { TurnMetrics } from './stream-pure.js'
 import type { TurnEvent } from '../events/types.js'
 import type { RequestContextMessage } from './request-context.js'
@@ -23,6 +23,7 @@ export interface ToolBatchContext {
   workdir: string
   dangerLevel?: DangerLevel
   nightMode?: boolean
+  askUserPlainText?: boolean
   isSubAgent?: boolean
   turnMetrics: TurnMetrics
   signal?: AbortSignal | undefined
@@ -33,6 +34,7 @@ export interface ToolBatchContext {
   onToolExecuted?: ((toolCall: ToolCall, result: ToolResult) => void) | undefined
   agentTimeout?: number
   allowParallelSubAgents?: boolean | undefined
+  clientFs?: ClientFsDelegate | undefined
 }
 
 export interface ToolBatchResult {
@@ -229,11 +231,17 @@ export async function executeTools(
     if (ctx.nightMode) {
       toolContext.nightMode = true
     }
+    if (ctx.askUserPlainText) {
+      toolContext.askUserPlainText = true
+    }
     if (ctx.isSubAgent) {
       toolContext.isSubAgent = true
     }
     if (ctx.providerManager) {
       toolContext.providerManager = ctx.providerManager
+    }
+    if (ctx.clientFs) {
+      toolContext.clientFs = ctx.clientFs
     }
 
     const startTime = Date.now()

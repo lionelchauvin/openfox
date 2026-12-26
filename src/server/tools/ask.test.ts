@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import {
   AskUserInterrupt,
   askUserTool,
@@ -7,6 +7,8 @@ import {
   hasPendingQuestion,
   provideAnswer,
   getPendingQuestionsForSession,
+  awaitAnswer,
+  QUESTION_TIMEOUT_MS,
 } from './ask.js'
 
 describe('ask_user tool', () => {
@@ -94,6 +96,46 @@ describe('ask_user tool', () => {
     expect(result.output).toMatch(/unavailable/i)
     expect(hasPendingQuestion('call-night')).toBe(false)
     expect(getPendingQuestionsForSession('session-night')).toEqual([])
+  })
+
+  it('asks in plain text when the client cannot answer a modal: success result, no pending question', async () => {
+    const result = await askUserTool.execute(
+      { question: 'Which backend should I use?' },
+      {
+        workdir: '/tmp/project',
+        sessionId: 'session-pt',
+        sessionManager: {} as never,
+        toolCallId: 'call-pt',
+        askUserPlainText: true,
+      },
+    )
+
+    expect(result.success).toBe(true)
+    expect(result.output).toMatch(/plain text/i)
+    expect(hasPendingQuestion('call-pt')).toBe(false)
+    expect(getPendingQuestionsForSession('session-pt')).toEqual([])
+  })
+
+  it('still blocks when night mode and plain-text mode are both off', async () => {
+    let interrupt: AskUserInterrupt | null = null
+
+    try {
+      await askUserTool.execute(
+        { question: 'Block?' },
+        {
+          workdir: '/tmp/project',
+          sessionId: 'session-block',
+          sessionManager: {} as never,
+          toolCallId: 'call-block',
+        },
+      )
+    } catch (error) {
+      interrupt = error as AskUserInterrupt
+    }
+
+    expect(interrupt?.callId).toBe('call-block')
+    expect(hasPendingQuestion('call-block')).toBe(true)
+    provideAnswer('call-block', 'yes')
   })
 
   it('handles type and options in execute', async () => {
@@ -372,5 +414,99 @@ describe('ask_user tool', () => {
 
     provideAnswer('call-list-1', 'React')
     expect(getPendingQuestionsForSession('session-list').length).toBe(0)
+  })
+})
+
+describe('question timeout', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('auto-cancels an unanswered question after the timeout', async () => {
+    let interrupt: AskUserInterrupt | null = null
+
+    try {
+      await askUserTool.execute(
+        { question: 'Timed out?' },
+        {
+          workdir: '/tmp/project',
+          sessionId: 'session-timeout',
+          sessionManager: {} as never,
+          toolCallId: 'call-timeout',
+        },
+      )
+    } catch (error) {
+      interrupt = error as AskUserInterrupt
+    }
+
+    expect(interrupt).toBeInstanceOf(AskUserInterrupt)
+    const answerPromise = awaitAnswer('call-timeout')
+    expect(hasPendingQuestion('call-timeout')).toBe(true)
+
+    vi.advanceTimersByTime(QUESTION_TIMEOUT_MS)
+
+    expect(hasPendingQuestion('call-timeout')).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+    await expect(answerPromise).rejects.toThrow(/timed out/i)
+  })
+
+  it('does not time out when the question is answered before the timeout', async () => {
+    let interrupt: AskUserInterrupt | null = null
+
+    try {
+      await askUserTool.execute(
+        { question: 'In time?' },
+        {
+          workdir: '/tmp/project',
+          sessionId: 'session-timeout-2',
+          sessionManager: {} as never,
+          toolCallId: 'call-timeout-2',
+        },
+      )
+    } catch (error) {
+      interrupt = error as AskUserInterrupt
+    }
+
+    const answerPromise = awaitAnswer('call-timeout-2')
+    expect(interrupt).toBeInstanceOf(AskUserInterrupt)
+    expect(vi.getTimerCount()).toBe(1)
+    expect(provideAnswer('call-timeout-2', 'yes')).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    vi.advanceTimersByTime(QUESTION_TIMEOUT_MS)
+
+    await expect(answerPromise).resolves.toBe('yes')
+    expect(hasPendingQuestion('call-timeout-2')).toBe(false)
+  })
+
+  it('cancelling a question clears its timeout', async () => {
+    let interrupt: AskUserInterrupt | null = null
+
+    try {
+      await askUserTool.execute(
+        { question: 'Cancelled?' },
+        {
+          workdir: '/tmp/project',
+          sessionId: 'session-timeout-3',
+          sessionManager: {} as never,
+          toolCallId: 'call-timeout-3',
+        },
+      )
+    } catch (error) {
+      interrupt = error as AskUserInterrupt
+    }
+
+    const answerPromise = awaitAnswer('call-timeout-3')
+    expect(interrupt).toBeInstanceOf(AskUserInterrupt)
+    expect(vi.getTimerCount()).toBe(1)
+    expect(cancelQuestion('call-timeout-3', 'session aborted')).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+
+    vi.advanceTimersByTime(QUESTION_TIMEOUT_MS)
+
+    await expect(answerPromise).rejects.toThrow(/session aborted/)
   })
 })

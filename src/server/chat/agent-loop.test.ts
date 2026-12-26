@@ -66,6 +66,7 @@ import { executeTools } from './execute-tools.js'
 import { getEventStore } from '../events/store.js'
 import { getAllInstructions } from '../context/instructions.js'
 import { getEnabledSkillMetadata } from '../skills/registry.js'
+import { getRuntimeConfig } from '../runtime-config.js'
 
 describe('executeTools', () => {
   let mockSessionManager: SessionManager
@@ -610,6 +611,279 @@ describe('runTopLevelAgentLoop compaction', () => {
     expect(freshContext.data.content).toContain('Fresh Context')
 
     expect(rebuildCachedContext).not.toHaveBeenCalled()
+  })
+})
+
+// ============================================================================
+// Compaction lifecycle: in_progress → terminal (completed/failed/cancelled)
+// ============================================================================
+
+describe('runTopLevelAgentLoop compaction lifecycle', () => {
+  let mockEventStore: EventStore
+  let mockSessionManager: any
+  let mockLLMClient: any
+  let mockTurnMetrics: TurnMetrics
+  let assembleRequestMock: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+
+    mockEventStore = {
+      append: vi.fn(),
+      getEvents: vi.fn().mockReturnValue([]),
+      getLatestSeq: vi.fn().mockReturnValue(0),
+      cleanupOldEvents: vi.fn().mockReturnValue(0),
+    } as unknown as EventStore
+    ;(getEventStore as any).mockReturnValue(mockEventStore)
+
+    mockLLMClient = {
+      getModel: vi.fn().mockReturnValue('test-model'),
+    }
+
+    mockTurnMetrics = {
+      addToolTime: vi.fn(),
+      addLLMCall: vi.fn(),
+      addThinkingTime: vi.fn(),
+      buildStats: vi.fn().mockReturnValue({}),
+    } as unknown as TurnMetrics
+
+    assembleRequestMock = vi.fn().mockReturnValue({
+      systemPrompt: 'test-system-prompt',
+      messages: [],
+    })
+    ;(getAllInstructions as any).mockResolvedValue({ content: 'test instructions', files: [] })
+    ;(getEnabledSkillMetadata as any).mockResolvedValue([])
+
+    ;(consumeStreamGenerator as any).mockResolvedValue({
+      content: 'compaction summary',
+      toolCalls: [],
+      segments: [{ type: 'text', content: 'compaction summary' }],
+      usage: { promptTokens: 10, completionTokens: 5 },
+      timing: { ttft: 0.1, completionTime: 0.5, tps: 10, prefillTps: 100 },
+      aborted: false,
+      finishReason: 'stop',
+      modelParams: {},
+    })
+
+    mockSessionManager = {
+      enterPauseGate: vi.fn().mockResolvedValue('released'),
+      requireSession: vi.fn().mockReturnValue({
+        workdir: '/test',
+        projectId: 'test-project',
+        executionState: null,
+        criteria: [],
+        isRunning: false,
+      }),
+      getEffectiveWorkdir: vi.fn().mockReturnValue('/test'),
+      getProjectWorkdir: vi.fn().mockReturnValue('/test'),
+      getContextState: vi.fn().mockReturnValue({
+        currentTokens: 0,
+        maxTokens: 200000,
+        compactionCount: 0,
+        dangerZone: false,
+        canCompact: false,
+        dynamicContextChanged: false,
+      }),
+      getCurrentModelContext: vi.fn().mockReturnValue(200000),
+      getCurrentModelSettings: vi.fn().mockReturnValue({}),
+      getModelCompactionThreshold: vi.fn().mockReturnValue(undefined),
+      setCurrentContextSize: vi.fn(),
+      getSubAgentContextTokens: vi.fn(() => 180_000),
+      getDynamicContextChanged: vi.fn().mockReturnValue(false),
+      setDynamicContextChanged: vi.fn(),
+      getCachedPrompt: vi.fn().mockReturnValue(undefined),
+      setCachedPrompt: vi.fn(),
+      getLspManager: vi.fn(),
+      drainAsapMessages: vi.fn().mockReturnValue([]),
+      getCurrentWindowMessages: vi.fn().mockReturnValue([]),
+      updateMessage: vi.fn(),
+    }
+  })
+
+  function makeConfig(overrides?: Partial<TopLevelLoopConfig>): TopLevelLoopConfig {
+    return {
+      mode: 'planner',
+      append: vi.fn(),
+      sessionManager: mockSessionManager,
+      sessionId: 'test-session',
+      llmClient: mockLLMClient,
+      statsIdentity: { providerId: 'test', providerName: 'Test', backend: 'unknown' as const, model: 'test-model' },
+      assembleRequest: assembleRequestMock as any,
+      getToolRegistry: () => ({ tools: [], definitions: [], execute: vi.fn() }) as any,
+      getConversationMessages: vi.fn().mockResolvedValue([]),
+      ...overrides,
+    }
+  }
+
+  const eventsOf = (append: ReturnType<typeof vi.fn>, type: string) =>
+    append.mock.calls.map((c: any[]) => c[0]).filter((e: any) => e?.type === type)
+
+  it('emits context.compaction_started before context.compacted with the same window id', async () => {
+    const append = vi.fn()
+    await runTopLevelAgentLoop(makeConfig({ append, initialCompacting: true }), mockTurnMetrics)
+
+    const started = eventsOf(append, 'context.compaction_started')
+    const compacted = eventsOf(append, 'context.compacted')
+    expect(started).toHaveLength(1)
+    expect(compacted).toHaveLength(1)
+    expect(started[0]!.data.newWindowId).toBe(compacted[0]!.data.newWindowId)
+    expect(started[0]!.data.closedWindowId).toBe(compacted[0]!.data.closedWindowId)
+
+    const types = append.mock.calls.map((c: any[]) => c[0]?.type) as string[]
+    expect(types.indexOf('context.compaction_started')).toBeLessThan(types.indexOf('context.compacted'))
+  })
+
+  it('emits context.compaction_failed when the summary is empty (recoverable)', async () => {
+    ;(consumeStreamGenerator as any).mockResolvedValue({
+      content: '',
+      toolCalls: [],
+      segments: [],
+      usage: { promptTokens: 10, completionTokens: 5 },
+      timing: { ttft: 0.1, completionTime: 0.5, tps: 10, prefillTps: 100 },
+      aborted: false,
+      finishReason: 'stop',
+      modelParams: {},
+    })
+
+    const append = vi.fn()
+    await runTopLevelAgentLoop(makeConfig({ append, initialCompacting: true }), mockTurnMetrics)
+
+    const failed = eventsOf(append, 'context.compaction_failed')
+    expect(failed).toHaveLength(1)
+    expect(failed[0]!.data.error).toBeTruthy()
+    expect(eventsOf(append, 'context.compacted')).toHaveLength(0)
+    // The recoverable chat.error is still emitted (existing behavior preserved)
+    expect(eventsOf(append, 'chat.error')).toHaveLength(1)
+
+    const started = eventsOf(append, 'context.compaction_started')
+    expect(started[0]!.data.newWindowId).toBe(failed[0]!.data.newWindowId)
+  })
+
+  it('emits context.compaction_failed when the LLM call fails during compaction', async () => {
+    ;(consumeStreamGenerator as any).mockResolvedValue({
+      content: '',
+      toolCalls: [],
+      segments: [],
+      usage: { promptTokens: 0, completionTokens: 0 },
+      timing: { ttft: 0, completionTime: 0, tps: 0, prefillTps: 0 },
+      aborted: false,
+      modelParams: { temperature: 0, topP: 1, topK: 1, maxTokens: 4096 },
+      finishReason: 'stop',
+      error: 'rate limited',
+    })
+
+    const append = vi.fn()
+    const result = await runTopLevelAgentLoop(
+      makeConfig({
+        append,
+        initialCompacting: true,
+        llmRetryPolicy: { backoffMs: [0], minIntervalMs: 0, maxDurationMs: 60_000, maxAttempts: 1 },
+      }),
+      mockTurnMetrics,
+    )
+
+    expect(result.failed?.error).toBe('rate limited')
+    const failed = eventsOf(append, 'context.compaction_failed')
+    expect(failed).toHaveLength(1)
+    expect(failed[0]!.data.error).toBe('rate limited')
+    expect(eventsOf(append, 'context.compaction_cancelled')).toHaveLength(0)
+  })
+
+  it('emits context.compaction_cancelled when the turn aborts during compaction', async () => {
+    ;(consumeStreamGenerator as any).mockResolvedValue({
+      content: '',
+      toolCalls: [],
+      segments: [],
+      usage: { promptTokens: 0, completionTokens: 0 },
+      timing: { ttft: 0, completionTime: 0, tps: 0, prefillTps: 0 },
+      aborted: true,
+      modelParams: { temperature: 0, topP: 1, topK: 1, maxTokens: 4096 },
+      finishReason: 'stop',
+    })
+
+    const append = vi.fn()
+    await expect(
+      runTopLevelAgentLoop(makeConfig({ append, initialCompacting: true }), mockTurnMetrics),
+    ).rejects.toThrow('Aborted')
+
+    const cancelled = eventsOf(append, 'context.compaction_cancelled')
+    expect(cancelled).toHaveLength(1)
+    expect(eventsOf(append, 'context.compaction_failed')).toHaveLength(0)
+    expect(eventsOf(append, 'context.compacted')).toHaveLength(0)
+
+    const started = eventsOf(append, 'context.compaction_started')
+    expect(started).toHaveLength(1)
+    expect(started[0]!.data.newWindowId).toBe(cancelled[0]!.data.newWindowId)
+  })
+
+  it('emits context.compaction_failed on an unexpected error during compaction', async () => {
+    const append = vi.fn()
+    await expect(
+      runTopLevelAgentLoop(
+        makeConfig({
+          append,
+          initialCompacting: true,
+          getConversationMessages: vi.fn().mockRejectedValue(new Error('context build exploded')),
+        }),
+        mockTurnMetrics,
+      ),
+    ).rejects.toThrow('context build exploded')
+
+    const failed = eventsOf(append, 'context.compaction_failed')
+    expect(failed).toHaveLength(1)
+    expect(failed[0]!.data.error).toBe('context build exploded')
+    expect(eventsOf(append, 'context.compaction_cancelled')).toHaveLength(0)
+  })
+
+  it('emits no lifecycle events when the signal is already aborted before compaction starts', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const append = vi.fn()
+    await expect(
+      runTopLevelAgentLoop(makeConfig({ append, initialCompacting: true, signal: controller.signal }), mockTurnMetrics),
+    ).rejects.toThrow('Aborted')
+
+    // The abort fires before the compaction lifecycle starts — no dangling frame
+    expect(eventsOf(append, 'context.compaction_started')).toHaveLength(0)
+    expect(eventsOf(append, 'context.compaction_cancelled')).toHaveLength(0)
+    expect(eventsOf(append, 'context.compaction_failed')).toHaveLength(0)
+  })
+
+  it('emits no lifecycle events when the turn is aborted at the pause gate before the announcement', async () => {
+    mockSessionManager.enterPauseGate = vi.fn().mockResolvedValue('aborted')
+    const append = vi.fn()
+    await expect(
+      runTopLevelAgentLoop(makeConfig({ append, initialCompacting: true }), mockTurnMetrics),
+    ).rejects.toThrow('Aborted')
+
+    // The in_progress frame is only announced once the pause gate releases,
+    // so an abort at the gate leaves the client with nothing to dangle.
+    expect(eventsOf(append, 'context.compaction_started')).toHaveLength(0)
+    expect(eventsOf(append, 'context.compaction_cancelled')).toHaveLength(0)
+    expect(eventsOf(append, 'context.compaction_failed')).toHaveLength(0)
+  })
+
+  it('tags sub-agent compaction lifecycle events with sub-agent metadata', async () => {
+    let subTokens = 180_000
+    mockSessionManager.getSubAgentContextTokens = vi.fn(() => subTokens)
+
+    const append = vi.fn((event: any) => {
+      if (event?.type === 'context.compacted') subTokens = 10
+    })
+    await runTopLevelAgentLoop(
+      makeConfig({
+        append,
+        subAgentMetadata: { subAgentId: 'sub-1', subAgentType: 'verifier' },
+      }),
+      mockTurnMetrics,
+    )
+
+    const started = eventsOf(append, 'context.compaction_started')
+    const compacted = eventsOf(append, 'context.compacted')
+    expect(started).toHaveLength(1)
+    expect(started[0]!.data.subAgentId).toBe('sub-1')
+    expect(started[0]!.data.subAgentType).toBe('verifier')
+    expect(started[0]!.data.newWindowId).toBe(compacted[0]!.data.newWindowId)
   })
 })
 
@@ -2538,5 +2812,151 @@ describe('runTopLevelAgentLoop night mode', () => {
     expect(seenContexts).toHaveLength(2)
     expect(seenContexts[0]?.nightMode).toBe(true)
     expect(seenContexts[1]?.nightMode).toBeUndefined()
+  })
+})
+
+// ============================================================================
+// Turn stop signals — chat.done reasons surfaced to ACP stopReason
+// ============================================================================
+
+describe('turn stop reasons', () => {
+  let mockEventStore: EventStore
+  let mockSessionManager: SessionManager
+  let mockLLMClient: any
+  let mockTurnMetrics: TurnMetrics
+  let assembleRequestMock: ReturnType<typeof vi.fn>
+  let appendMock: ReturnType<typeof vi.fn>
+
+  const defaultRuntimeConfig = {
+    mode: 'test',
+    workdir: '/test',
+    agent: { toolTimeout: 60000 },
+    context: { compactionThreshold: 0.85 },
+    llm: {
+      baseUrl: 'http://localhost:11434',
+      model: 'test-model',
+      timeout: 30000,
+      idleTimeout: 30000,
+      backend: 'ollama',
+    },
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+
+    mockEventStore = {
+      append: vi.fn(),
+      getEvents: vi.fn().mockReturnValue([]),
+      getLatestSeq: vi.fn().mockReturnValue(0),
+      cleanupOldEvents: vi.fn().mockReturnValue(0),
+    } as unknown as EventStore
+    ;(getEventStore as any).mockReturnValue(mockEventStore)
+
+    mockLLMClient = {
+      getModel: vi.fn().mockReturnValue('test-model'),
+    }
+
+    mockTurnMetrics = {
+      addToolTime: vi.fn(),
+      addLLMCall: vi.fn(),
+      addThinkingTime: vi.fn(),
+      buildStats: vi.fn().mockReturnValue({}),
+    } as unknown as TurnMetrics
+
+    assembleRequestMock = vi.fn().mockReturnValue({
+      systemPrompt: 'test-system-prompt',
+      messages: [],
+    })
+    ;(getAllInstructions as any).mockResolvedValue({ content: 'test instructions', files: [] })
+    ;(getEnabledSkillMetadata as any).mockResolvedValue([])
+
+    appendMock = vi.fn()
+
+    mockSessionManager = {
+      enterPauseGate: vi.fn().mockResolvedValue('released'),
+      requireSession: vi.fn().mockReturnValue({
+        workdir: '/test',
+        projectId: 'test-project',
+        executionState: null,
+        criteria: [],
+        isRunning: false,
+      }),
+      getEffectiveWorkdir: vi.fn().mockReturnValue('/test'),
+      getProjectWorkdir: vi.fn().mockReturnValue('/test'),
+      getContextState: vi.fn().mockReturnValue({
+        currentTokens: 1000,
+        maxTokens: 200000,
+        compactionCount: 0,
+        dangerZone: false,
+        canCompact: false,
+        dynamicContextChanged: false,
+      }),
+      getCurrentModelContext: vi.fn().mockReturnValue(200000),
+      getCurrentModelSettings: vi.fn().mockReturnValue({ maxTokens: 16384 }),
+      getModelCompactionThreshold: vi.fn().mockReturnValue(1.0),
+      setCurrentContextSize: vi.fn(),
+      getDynamicContextChanged: vi.fn().mockReturnValue(false),
+      setDynamicContextChanged: vi.fn(),
+      getCachedPrompt: vi.fn().mockReturnValue(undefined),
+      setCachedPrompt: vi.fn(),
+      getLspManager: vi.fn(),
+      drainAsapMessages: vi.fn().mockReturnValue([]),
+      getCurrentWindowMessages: vi.fn().mockReturnValue([]),
+      updateMessage: vi.fn(),
+    } as any
+
+    ;(consumeStreamGenerator as any).mockResolvedValue({
+      content: '',
+      toolCalls: [],
+      segments: [],
+      usage: { promptTokens: 10, completionTokens: 5 },
+      timing: { ttft: 0.1, completionTime: 0.5, tps: 10, prefillTps: 100 },
+      aborted: false,
+      finishReason: 'stop',
+      modelParams: {},
+    })
+  })
+
+  afterEach(() => {
+    ;(getRuntimeConfig as any).mockReturnValue(defaultRuntimeConfig)
+  })
+
+  function makeConfig(overrides?: Partial<TopLevelLoopConfig>): TopLevelLoopConfig {
+    return {
+      mode: 'planner',
+      append: appendMock as any,
+      sessionManager: mockSessionManager,
+      sessionId: 'test-session',
+      llmClient: mockLLMClient,
+      statsIdentity: { providerId: 'test', providerName: 'Test', backend: 'unknown' as const, model: 'test-model' },
+      assembleRequest: assembleRequestMock as any,
+      getToolRegistry: () => ({ tools: [], definitions: [], execute: vi.fn() }) as any,
+      getConversationMessages: vi.fn().mockResolvedValue([]),
+      ...overrides,
+    }
+  }
+
+  function chatDoneReasons(): string[] {
+    return appendMock.mock.calls
+      .map((call: unknown[]) => call[0] as { type: string; data?: { reason?: string } })
+      .filter((event) => event.type === 'chat.done')
+      .map((event) => event.data?.reason ?? '')
+  }
+
+  it('emits a refusal chat.done when the model response is content-filtered', async () => {
+    ;(consumeStreamGenerator as any).mockResolvedValue({
+      content: '',
+      toolCalls: [],
+      segments: [],
+      usage: { promptTokens: 10, completionTokens: 5 },
+      timing: { ttft: 0.1, completionTime: 0.5, tps: 10, prefillTps: 100 },
+      aborted: false,
+      finishReason: 'content_filter',
+      modelParams: {},
+    })
+
+    await runTopLevelAgentLoop(makeConfig(), mockTurnMetrics)
+
+    expect(chatDoneReasons()).toEqual(['refusal'])
   })
 })

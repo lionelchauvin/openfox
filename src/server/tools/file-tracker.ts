@@ -45,6 +45,14 @@ export async function computeFileHash(filePath: string): Promise<string | null> 
   }
 }
 
+/**
+ * Compute SHA-256 hash of in-memory content (UTF-8 encoded).
+ * Used for content sourced from the ACP client, where no local file exists.
+ */
+export function computeContentHash(content: string): string {
+  return createHash('sha256').update(content, 'utf-8').digest('hex')
+}
+
 // ============================================================================
 // Validation
 // ============================================================================
@@ -72,6 +80,11 @@ export async function validateFileForWrite(
   // Normalize path for consistent comparison
   const normalizedPath = resolve(filePath)
 
+  const readEntry = readFiles[normalizedPath]
+  if (readEntry?.clientSourced) {
+    return { valid: true }
+  }
+
   // Check if file exists on disk
   const currentHash = await computeFileHash(normalizedPath)
 
@@ -81,8 +94,6 @@ export async function validateFileForWrite(
   }
 
   // File exists - check if it was read
-  const readEntry = readFiles[normalizedPath]
-
   if (readEntry) {
     // Check if file changed since read
     if (readEntry.hash !== currentHash) {

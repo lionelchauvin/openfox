@@ -93,6 +93,24 @@ describe('executeTools', () => {
     expect((seenToolContext as { nightMode?: boolean }).nightMode).toBeUndefined()
   })
 
+  it('threads askUserPlainText from the batch context into the tool context', async () => {
+    const append = vi.fn()
+    let seenToolContext: unknown
+    const executeMock = vi.fn(async (_name: string, _args: unknown, toolContext: unknown) => {
+      seenToolContext = toolContext
+      return { success: true, output: 'done', durationMs: 10, truncated: false }
+    })
+    mockToolRegistry.execute = executeMock
+
+    const toolCalls: ToolCall[] = [{ id: 'call-1', name: 'run_command', arguments: { command: 'echo hi' } }]
+
+    await executeTools('msg-1', toolCalls, makeCtx({ askUserPlainText: true }), append)
+    expect((seenToolContext as { askUserPlainText?: boolean }).askUserPlainText).toBe(true)
+
+    await executeTools('msg-1', toolCalls, makeCtx({ askUserPlainText: false }), append)
+    expect((seenToolContext as { askUserPlainText?: boolean }).askUserPlainText).toBeUndefined()
+  })
+
   it('appends tool.result events via append callback', async () => {
     const append = vi.fn()
     mockToolRegistry.execute = vi.fn().mockResolvedValue({

@@ -1089,6 +1089,41 @@ describe('SessionManager', () => {
       expect(forkedCtx.length).toBeLessThan(originalCtx.length)
       expect(JSON.stringify(originalCtx.slice(0, forkedCtx.length))).toBe(JSON.stringify(forkedCtx))
     })
+
+    it('forks at the end (messageId omitted) copying all current-window messages', () => {
+      const original = manager.createSession(projectId, 'My Session')
+      manager.addMessage(original.id, { role: 'user', content: 'First message', tokenCount: 10 })
+      manager.addMessage(original.id, { role: 'user', content: 'Second message', tokenCount: 10 })
+      manager.addMessage(original.id, { role: 'user', content: 'Third message', tokenCount: 10 })
+
+      const forked = manager.forkSession(original.id)
+
+      expect(forked.id).not.toBe(original.id)
+      expect(forked.messages).toHaveLength(3)
+      expect(forked.messages.map((m) => m.content)).toEqual(['First message', 'Second message', 'Third message'])
+      expect(forked.metadata?.title).toBe('Fork of My Session')
+    })
+
+    it('forks at the end on an empty session creating an empty fork', () => {
+      const original = manager.createSession(projectId, 'Empty Session')
+
+      const forked = manager.forkSession(original.id)
+
+      expect(forked.id).not.toBe(original.id)
+      expect(forked.messages).toHaveLength(0)
+    })
+
+    it('leaves the source session unchanged when forking at the end', () => {
+      const original = manager.createSession(projectId, 'Source')
+      manager.addMessage(original.id, { role: 'user', content: 'Hello', tokenCount: 10 })
+      const sourceEventsBefore = getEventStore().getEvents(original.id).length
+
+      const forked = manager.forkSession(original.id)
+
+      expect(forked.id).not.toBe(original.id)
+      expect(manager.requireSession(original.id).messages).toHaveLength(1)
+      expect(getEventStore().getEvents(original.id)).toHaveLength(sourceEventsBefore)
+    })
   })
 
   describe('createClientForAgent', () => {

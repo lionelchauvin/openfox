@@ -2,7 +2,13 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { writeFile, mkdir, rm } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
-import { computeFileHash, validateFileForWrite, FileNotReadError, FileChangedExternallyError } from './file-tracker.js'
+import {
+  computeFileHash,
+  computeContentHash,
+  validateFileForWrite,
+  FileNotReadError,
+  FileChangedExternallyError,
+} from './file-tracker.js'
 import type { FileReadEntry } from '../../shared/types.js'
 
 describe('file-tracker', () => {
@@ -55,6 +61,20 @@ describe('file-tracker', () => {
     it('returns null for non-existent file', async () => {
       const hash = await computeFileHash(join(testDir, 'nonexistent.txt'))
       expect(hash).toBeNull()
+    })
+  })
+
+  describe('computeContentHash', () => {
+    it('matches the hash of the same content written to disk', async () => {
+      const filePath = join(testDir, 'content-hash.txt')
+      const content = 'hello from the ACP client'
+      await writeFile(filePath, content)
+
+      expect(computeContentHash(content)).toBe(await computeFileHash(filePath))
+    })
+
+    it('returns different hashes for different content', () => {
+      expect(computeContentHash('a')).not.toBe(computeContentHash('b'))
     })
   })
 
@@ -144,6 +164,39 @@ describe('file-tracker', () => {
       }
 
       // Use non-normalized path for validation
+      const result = await validateFileForWrite(filePath, readFiles)
+
+      expect(result.valid).toBe(true)
+    })
+
+    it('allows writing to a client-sourced read even when the local file differs', async () => {
+      const filePath = join(testDir, 'client-read.txt')
+      await writeFile(filePath, 'stale local content')
+
+      const readFiles: Record<string, FileReadEntry> = {
+        [filePath]: {
+          hash: computeContentHash('unsaved client content'),
+          readAt: new Date().toISOString(),
+          clientSourced: true,
+        },
+      }
+
+      const result = await validateFileForWrite(filePath, readFiles)
+
+      expect(result.valid).toBe(true)
+    })
+
+    it('allows writing to a new file that was read client-side', async () => {
+      const filePath = join(testDir, 'client-new-file.txt')
+
+      const readFiles: Record<string, FileReadEntry> = {
+        [filePath]: {
+          hash: computeContentHash(''),
+          readAt: new Date().toISOString(),
+          clientSourced: true,
+        },
+      }
+
       const result = await validateFileForWrite(filePath, readFiles)
 
       expect(result.valid).toBe(true)

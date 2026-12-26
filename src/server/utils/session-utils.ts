@@ -2,8 +2,20 @@ import type { SessionManager } from '../session/manager.js'
 import type { ServerMessage } from '../../shared/protocol.js'
 import type { LLMClientWithModel } from '../llm/client.js'
 import type { StatsIdentity } from '../../shared/types.js'
+import type { ClientFsDelegate } from '../tools/types.js'
 import { createContextStateMessage } from '../ws/protocol.js'
 import { getEventStore } from '../events/index.js'
+
+export const MAX_SESSION_TITLE_LENGTH = 100
+
+// Normalizes a user-provided session title: trims, collapses whitespace runs
+// to single spaces, and truncates to the maximum length (normalization rules
+// per agentclientprotocol.com/protocol/v2/session-titles). Shared by the REST
+// rename endpoint and the ACP session/set_title + _session/rename methods so
+// both paths store the same normalized title.
+export function normalizeSessionTitle(title: string): string {
+  return title.trim().replace(/\s+/g, ' ').slice(0, MAX_SESSION_TITLE_LENGTH)
+}
 
 export function getSessionMessageCount(sessionId: string): number {
   const eventStore = getEventStore()
@@ -44,6 +56,12 @@ export interface RunChatTurnParams {
   statsIdentity?: StatsIdentity
   signal: AbortSignal
   onMessage: (msg: ServerMessage) => void
+  /** When true, ask_user resolves a synthetic "ask in plain text" result instead
+   *  of blocking (the client cannot answer a modal question). */
+  askUserPlainText?: boolean
+  /** ACP client filesystem delegate — routes file tools through the client's
+   *  unsaved editor state when the client advertises the fs capability. */
+  clientFs?: ClientFsDelegate
 }
 
 export function buildRunChatTurnParams(params: RunChatTurnParams): {
@@ -54,6 +72,8 @@ export function buildRunChatTurnParams(params: RunChatTurnParams): {
   statsIdentity?: StatsIdentity
   signal: AbortSignal
   onMessage: (msg: ServerMessage) => void
+  askUserPlainText?: boolean
+  clientFs?: ClientFsDelegate
 } {
   return {
     sessionManager: params.sessionManager,
@@ -63,5 +83,7 @@ export function buildRunChatTurnParams(params: RunChatTurnParams): {
     signal: params.signal,
     onMessage: params.onMessage,
     ...(params.statsIdentity ? { statsIdentity: params.statsIdentity } : {}),
+    ...(params.askUserPlainText ? { askUserPlainText: true } : {}),
+    ...(params.clientFs ? { clientFs: params.clientFs } : {}),
   }
 }

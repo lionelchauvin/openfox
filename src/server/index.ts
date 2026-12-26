@@ -43,6 +43,7 @@ import { createWebSocketServer } from './ws/index.js'
 import { SessionManager } from './session/manager.js'
 import { clearSessionsForDeletedProvider, reconcileSessionProviders } from './session/provider-reconcile.js'
 import { toClientSession } from './session/client-session.js'
+import { normalizeSessionTitle } from './utils/session-utils.js'
 import { setRuntimeConfig } from './runtime-config.js'
 import { createSkillRoutes } from './routes/skills.js'
 import { createCommandRoutes } from './routes/commands.js'
@@ -1071,6 +1072,7 @@ export async function createServerHandle(config: Config): Promise<ServerHandle> 
     cancelPathConfirmationsForSession(sessionId, 'Session deleted')
 
     sessionManager.deleteSession(sessionId)
+    wssExports.disposeSession(sessionId)
     wssExports.broadcastAll({
       type: 'session.deleted',
       sessionId,
@@ -1085,7 +1087,13 @@ export async function createServerHandle(config: Config): Promise<ServerHandle> 
     if (!project) {
       return res.status(404).json({ error: 'Project not found' })
     }
+    const projectSessionIds = sessionManager
+      .listSessionsByProject(projectId, 10000, 0)
+      .sessions.map((session) => session.id)
     sessionManager.deleteAllSessions(projectId, project.workdir)
+    for (const sessionId of projectSessionIds) {
+      wssExports.disposeSession(sessionId)
+    }
     wssExports.broadcastAll({
       type: 'session.deletedAll',
       sessionId: projectId,
@@ -1464,8 +1472,12 @@ export async function createServerHandle(config: Config): Promise<ServerHandle> 
     if (!title || typeof title !== 'string') {
       return res.status(400).json({ error: 'title is required' })
     }
+    const normalizedTitle = normalizeSessionTitle(title)
+    if (!normalizedTitle) {
+      return res.status(400).json({ error: 'title cannot be empty' })
+    }
 
-    sessionManager.renameSession(sessionId, title.slice(0, 100))
+    sessionManager.renameSession(sessionId, normalizedTitle)
     const updatedSession = sessionManager.getSession(sessionId)
     res.json({ session: toClientSession(updatedSession!) })
   })

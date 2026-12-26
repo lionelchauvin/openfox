@@ -2,8 +2,8 @@ import { readFile, stat, readdir } from 'node:fs/promises'
 import { extname, join, relative } from 'node:path'
 import { OUTPUT_LIMITS } from './types.js'
 import { createTool } from './tool-helpers.js'
-import { computeFileHash } from './file-tracker.js'
-import { detectEncoding, decodeContent } from '../utils/encoding.js'
+import { computeFileHash, computeContentHash } from './file-tracker.js'
+import { detectEncoding, decodeContent, isBinaryText } from '../utils/encoding.js'
 import { fileTypeFromBuffer } from 'file-type'
 import { isPdfBuffer, extractPdfText, processPdfContent, formatPdfErrorMessage } from './pdf-utils.js'
 
@@ -86,6 +86,37 @@ async function listDirectory(dirPath: string, relativePath: string): Promise<str
   return lines.join('\n')
 }
 
+interface FormattedTextContent {
+  output: string
+  truncated: boolean
+  totalLines: number
+  startLine: number
+  endLine: number
+}
+
+function formatTextContent(content: string, offset: number, limit: number): FormattedTextContent {
+  const lines = content.split('\n')
+  const totalLines = lines.length
+
+  const startLine = Math.max(1, offset)
+  const endLine = Math.min(startLine + limit - 1, totalLines)
+  const selectedLines = lines.slice(startLine - 1, endLine)
+
+  let output = selectedLines.join('\n')
+
+  const truncated = endLine < totalLines
+  if (truncated) {
+    output += `\n\n[Showing lines ${startLine}-${endLine} of ${totalLines} total. Use offset to read more.]`
+  }
+
+  if (output.length > OUTPUT_LIMITS.read_file.maxBytes) {
+    output = output.slice(0, OUTPUT_LIMITS.read_file.maxBytes)
+    output += '\n\n[Output truncated due to size limit]'
+  }
+
+  return { output, truncated, totalLines, startLine, endLine }
+}
+
 export const readFileTool = createTool<ReadFileArgs>(
   'read_file',
   {
@@ -120,6 +151,40 @@ export const readFileTool = createTool<ReadFileArgs>(
 
     const fullPath = helpers.resolvePath(args.path)
     await helpers.checkPathAccess([fullPath])
+
+    // The ACP client owns the filesystem — read through it when advertised.
+    // Full content is requested (no line/limit) so the truncation footer can
+    // report the true total line count.
+    if (context.clientFs?.readTextFile) {
+      try {
+        const clientContent = await context.clientFs.readTextFile({
+          sessionId: context.sessionId,
+          path: fullPath,
+        })
+        if (!isBinaryText(clientContent)) {
+          const formatted = formatTextContent(clientContent, offset, limit)
+          context.sessionManager.recordFileRead(
+            context.sessionId,
+            fullPath,
+            computeContentHash(clientContent),
+            relative(context.workdir, fullPath),
+            { clientSourced: true },
+          )
+          return helpers.success(formatted.output, formatted.truncated, {
+            metadata: {
+              encoding: 'utf-8',
+              confidence: 1,
+              lineCount: formatted.totalLines,
+              startLine: formatted.startLine,
+              endLine: formatted.endLine,
+              path: fullPath,
+            },
+          })
+        }
+      } catch {
+        // Client read failed or returned binary content — fall through to local
+      }
+    }
 
     // Check if path exists
     try {
@@ -229,30 +294,7 @@ export const readFileTool = createTool<ReadFileArgs>(
     // Handle as text file
     const { encoding, confidence } = detectEncoding(rawBuffer)
     const content = decodeContent(rawBuffer, encoding)
-    const lines = content.split('\n')
-    const totalLines = lines.length
-
-    // Apply offset and limit
-    const startLine = Math.max(1, offset)
-    const endLine = Math.min(startLine + limit - 1, totalLines)
-    const selectedLines = lines.slice(startLine - 1, endLine)
-
-    // Join lines without prefix
-    const formatted = selectedLines.join('\n')
-
-    // Check if truncated
-    const truncated = endLine < totalLines
-    let output = formatted
-
-    if (truncated) {
-      output += `\n\n[Showing lines ${startLine}-${endLine} of ${totalLines} total. Use offset to read more.]`
-    }
-
-    // Check byte limit
-    if (output.length > OUTPUT_LIMITS.read_file.maxBytes) {
-      output = output.slice(0, OUTPUT_LIMITS.read_file.maxBytes)
-      output += '\n\n[Output truncated due to size limit]'
-    }
+    const { output, truncated, totalLines, startLine, endLine } = formatTextContent(content, offset, limit)
 
     // Record file read with content hash for write validation
     const contentHash = await computeFileHash(fullPath)

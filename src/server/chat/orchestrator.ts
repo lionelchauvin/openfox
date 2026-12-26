@@ -19,6 +19,7 @@ import { getEventStore, getCurrentContextWindowId, getCurrentWindowMessageOption
 import { buildSnapshotFromSessionState } from '../events/folding.js'
 import type { SessionManager } from '../session/index.js'
 import { getToolRegistryForAgent, PathAccessDeniedError } from '../tools/index.js'
+import type { ClientFsDelegate } from '../tools/types.js'
 import { buildAgentReminder, buildAgentSmallReminder, buildTopLevelSystemPrompt } from './prompts.js'
 import { serverT } from '../i18n.js'
 import {
@@ -136,6 +137,12 @@ export interface OrchestratorOptions {
   /** When true, the agent-definition reminder is not re-injected at turn start
    *  (already present in history — used for workflow retries/resumes). */
   skipAgentReminder?: boolean
+  /** When true, ask_user resolves a synthetic "ask in plain text" result instead
+   *  of blocking (the client cannot answer a modal question). */
+  askUserPlainText?: boolean
+  /** ACP client filesystem delegate — routes file tools through the client's
+   *  unsaved editor state when the client advertises the fs capability. */
+  clientFs?: ClientFsDelegate
 }
 
 function resolveStatsIdentity(options: OrchestratorOptions): StatsIdentity {
@@ -515,6 +522,8 @@ export async function runAgentTurn(
       ...(callbacks?.onToolExecuted ? { onToolExecuted: callbacks.onToolExecuted } : {}),
       ...(options.llmRetryPolicy ? { llmRetryPolicy: options.llmRetryPolicy } : {}),
       ...(options.warmup ? { warmup: true } : {}),
+      ...(options.askUserPlainText ? { askUserPlainText: true } : {}),
+      ...(options.clientFs ? { clientFs: options.clientFs } : {}),
     },
     turnMetrics,
   )

@@ -3,7 +3,7 @@ import { dirname, relative } from 'node:path'
 import type { Diagnostic } from '../../shared/types.js'
 import { createTool } from './tool-helpers.js'
 import { formatDiagnosticsForLLM, appendLspInstallHint } from './diagnostics.js'
-import { validateFileForWrite, computeFileHash } from './file-tracker.js'
+import { validateFileForWrite, computeFileHash, computeContentHash } from './file-tracker.js'
 import { encodeContent } from '../utils/encoding.js'
 
 interface WriteFileArgs {
@@ -52,18 +52,39 @@ export const writeFileTool = createTool<WriteFileArgs>(
       return helpers.error(validation.error?.message ?? 'File validation failed')
     }
 
-    // Ensure parent directory exists
-    const dir = dirname(fullPath)
-    await mkdir(dir, { recursive: true })
+    let byteCount: number
+    let contentHash: string | null
+    let clientSourced = false
 
-    // Write file
-    const encoding = args.encoding ?? 'utf-8'
-    const encoded = encodeContent(args.content, encoding)
-    await writeFile(fullPath, encoded)
+    if (context.clientFs?.writeTextFile) {
+      // The ACP client owns the filesystem — it creates the file if missing,
+      // so no local mkdir/encoding applies
+      try {
+        await context.clientFs.writeTextFile({
+          sessionId: context.sessionId,
+          path: fullPath,
+          content: args.content,
+        })
+      } catch (error) {
+        return helpers.error(error instanceof Error ? error.message : 'Client filesystem write failed')
+      }
+      byteCount = Buffer.byteLength(args.content, 'utf-8')
+      contentHash = computeContentHash(args.content)
+      clientSourced = true
+    } else {
+      // Ensure parent directory exists
+      const dir = dirname(fullPath)
+      await mkdir(dir, { recursive: true })
+
+      // Write file
+      const encoding = args.encoding ?? 'utf-8'
+      const encoded = encodeContent(args.content, encoding)
+      await writeFile(fullPath, encoded)
+      byteCount = encoded.length
+      contentHash = await computeFileHash(fullPath)
+    }
 
     const lineCount = args.content.split('\n').length
-    const byteCount = encoded.length
-
     let output = `Successfully wrote ${lineCount} lines (${byteCount} bytes) to ${args.path}`
     let diagnostics: Diagnostic[] = []
 
@@ -75,9 +96,14 @@ export const writeFileTool = createTool<WriteFileArgs>(
     }
 
     // Update file hash after write so subsequent writes don't require re-reading
-    const newHash = await computeFileHash(fullPath)
-    if (newHash) {
-      context.sessionManager.updateFileHash(context.sessionId, fullPath, newHash, relative(context.workdir, fullPath))
+    if (contentHash) {
+      context.sessionManager.updateFileHash(
+        context.sessionId,
+        fullPath,
+        contentHash,
+        relative(context.workdir, fullPath),
+        clientSourced ? { clientSourced: true } : undefined,
+      )
     }
 
     // jscpd:ignore-start

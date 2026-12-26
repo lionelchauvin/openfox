@@ -7,6 +7,17 @@ export interface EncodingResult {
   bomSize: number
 }
 
+export function isBinaryText(content: string): boolean {
+  if (content.length === 0) return false
+  let controlCount = 0
+  for (const ch of content) {
+    const code = ch.codePointAt(0)!
+    if (code === 0) return true
+    if (code < 32 && code !== 9 && code !== 10 && code !== 13) controlCount++
+  }
+  return controlCount / content.length > 0.01
+}
+
 export function detectEncoding(buffer: Buffer): EncodingResult {
   if (buffer.length === 0) {
     return { encoding: 'utf-8', confidence: 1, bomSize: 0 }

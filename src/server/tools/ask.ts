@@ -3,6 +3,9 @@ import type { Tool, ToolContext } from './types.js'
 import type { PendingQuestionPayload, ChoiceOption } from '../../shared/protocol.js'
 import { normalizeAskOptions } from '../../shared/ask-options.js'
 import { createDeferred } from '../utils/async.js'
+import { serverT } from '../i18n.js'
+
+export const QUESTION_TIMEOUT_MS = 30 * 60 * 1000
 
 // Store pending questions by call ID
 const pendingQuestions = new Map<
@@ -11,6 +14,7 @@ const pendingQuestions = new Map<
     promise: Promise<string>
     resolve: (answer: string) => void
     reject: (error: Error) => void
+    timer: ReturnType<typeof setTimeout>
     sessionId: string
     question: string
     type: 'text' | 'confirm' | 'choice'
@@ -75,6 +79,18 @@ export const askUserTool: Tool = {
       }
     }
 
+    // Plain-text mode: the client cannot answer a modal question. Give the
+    // agent a synthetic response so it asks in plain text instead of blocking.
+    if (context.askUserPlainText) {
+      return {
+        success: true,
+        output:
+          'Interactive questions are not available on this client. Ask the question as a plain text message instead of using this tool, then stop and wait for the user to reply in a follow-up message.',
+        durationMs: 0,
+        truncated: false,
+      }
+    }
+
     const callId = context.toolCallId ?? crypto.randomUUID()
 
     const deferred = createDeferred<string>()
@@ -84,6 +100,15 @@ export const askUserTool: Tool = {
       promise: deferred.promise,
       resolve: deferred.resolve,
       reject: deferred.reject,
+      timer: setTimeout(() => {
+        cancelQuestion(
+          callId,
+          serverT({
+            en: 'Question timed out after 30 minutes without an answer',
+            fr: 'Question expirée après 30 minutes sans réponse',
+          }),
+        )
+      }, QUESTION_TIMEOUT_MS),
       sessionId: context.sessionId,
       question,
       type,
@@ -112,6 +137,7 @@ export function provideAnswer(callId: string, answer: string, skip?: boolean): b
     return false
   }
 
+  clearTimeout(pending.timer)
   pending.resolve(skip ? '[user skipped]' : answer)
   pendingQuestions.delete(callId)
   return true
@@ -123,6 +149,7 @@ export function cancelQuestion(callId: string, reason: string): boolean {
     return false
   }
 
+  clearTimeout(pending.timer)
   pending.reject(new Error(reason))
   pendingQuestions.delete(callId)
   return true
@@ -136,6 +163,7 @@ export function cancelQuestionsForSession(sessionId: string, reason: string): nu
       continue
     }
 
+    clearTimeout(pending.timer)
     pending.reject(new Error(reason))
     pendingQuestions.delete(callId)
     cancelledCount += 1

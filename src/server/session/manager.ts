@@ -17,6 +17,7 @@ import type {
   ContextState,
   Attachment,
   PauseState,
+  FileReadEntry,
 } from '../../shared/types.js'
 import type { QueuedMessage } from '../../shared/protocol.js'
 import {
@@ -457,18 +458,20 @@ export class SessionManager {
   }
 
   /**
-   * Fork a session from a specific message.
-   * Creates a new session with all messages up to (and including) the target message,
-   * preserving the conversation history. Copies the cached system prompt to avoid
-   * recomputation and marks the new session as warmed up for KV cache benefits.
+   * Fork a session from a specific message, or from the end of its history.
+   * Creates a new session with all messages up to (and including) the target
+   * message — or, when no messageId is given, every message of the current
+   * context window — preserving the conversation history. Copies the cached
+   * system prompt to avoid recomputation and marks the new session as warmed up
+   * for KV cache benefits.
    *
    * @param originalSessionId - Source session ID
-   * @param messageId - Target message ID to fork at
+   * @param messageId - Optional target message ID to fork at; omit to fork at the end
    * @param title - Optional title for the new session (default: "Fork of <original title>")
    * @returns The new session
    * @throws Error if the original session or message is not found
    */
-  forkSession(originalSessionId: string, messageId: string, title?: string): Session {
+  forkSession(originalSessionId: string, messageId?: string, title?: string): Session {
     const originalSession = this.requireSession(originalSessionId)
 
     const projectId = originalSession.projectId
@@ -482,14 +485,19 @@ export class SessionManager {
     // current window. Copying all of them would change the forked session's
     // request prefix and defeat the provider-side prefix cache.
     const windowMessages = getCurrentWindowMessages(originalSessionId)
-    const msgIndex = windowMessages.findIndex((m) => m.id === messageId)
-    if (msgIndex === -1) {
-      if (state.messages.some((m) => m.id === messageId)) {
-        throw new Error(
-          `Message ${messageId} belongs to a compacted context window; only the latest context window can be forked`,
-        )
+
+    let messages = windowMessages
+    if (messageId !== undefined) {
+      const msgIndex = windowMessages.findIndex((m) => m.id === messageId)
+      if (msgIndex === -1) {
+        if (state.messages.some((m) => m.id === messageId)) {
+          throw new Error(
+            `Message ${messageId} belongs to a compacted context window; only the latest context window can be forked`,
+          )
+        }
+        throw new Error(`Message ${messageId} not found`)
       }
-      throw new Error(`Message ${messageId} not found`)
+      messages = windowMessages.slice(0, msgIndex + 1)
     }
 
     const newSession = this.createSession(
@@ -500,8 +508,6 @@ export class SessionManager {
       originalSession.workspace,
     )
     const newWindowId = getCurrentContextWindowId(newSession.id) ?? crypto.randomUUID()
-
-    const messages = windowMessages.slice(0, msgIndex + 1)
 
     const snapshot: import('../events/types.js').SessionSnapshot = {
       mode: state.mode,
@@ -1831,17 +1837,24 @@ export class SessionManager {
   // File Tracking (runtime state, stored in memory per session)
   // ============================================================================
 
-  private readFilesCache = new Map<string, Record<string, { hash: string; readAt: string }>>()
+  private readFilesCache = new Map<string, Record<string, FileReadEntry>>()
 
   /**
    * Record that a file was read.
    */
-  recordFileRead(sessionId: string, filePath: string, contentHash: string, relPath?: string): void {
+  recordFileRead(
+    sessionId: string,
+    filePath: string,
+    contentHash: string,
+    relPath?: string,
+    options?: { clientSourced?: boolean },
+  ): void {
     const cache = this.readFilesCache.get(sessionId) ?? {}
     cache[filePath] = {
       hash: contentHash,
       readAt: new Date().toISOString(),
       ...(relPath ? { relPath } : {}),
+      ...(options?.clientSourced ? { clientSourced: true } : {}),
     }
     this.readFilesCache.set(sessionId, cache)
   }
@@ -1849,20 +1862,27 @@ export class SessionManager {
   /**
    * Get read files cache.
    */
-  getReadFiles(sessionId: string): Record<string, { hash: string; readAt: string }> {
+  getReadFiles(sessionId: string): Record<string, FileReadEntry> {
     return this.readFilesCache.get(sessionId) ?? {}
   }
 
   /**
    * Update file hash after write.
    */
-  updateFileHash(sessionId: string, filePath: string, contentHash: string, relPath?: string): void {
+  updateFileHash(
+    sessionId: string,
+    filePath: string,
+    contentHash: string,
+    relPath?: string,
+    options?: { clientSourced?: boolean },
+  ): void {
     const cache = this.readFilesCache.get(sessionId) ?? {}
     const existingEntry = cache[filePath]
     cache[filePath] = {
       hash: contentHash,
       readAt: existingEntry?.readAt ?? new Date().toISOString(),
       ...(relPath ? { relPath } : {}),
+      ...(options?.clientSourced ? { clientSourced: true } : {}),
     }
     this.readFilesCache.set(sessionId, cache)
   }
