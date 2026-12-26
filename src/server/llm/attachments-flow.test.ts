@@ -68,6 +68,58 @@ describe('Full Attachment Flow Integration', () => {
     })
   })
 
+  it('converts audio attachments to input_audio parts through the full flow', async () => {
+    const audioAttachment: Attachment = {
+      id: 'test-audio',
+      filename: 'clip.wav',
+      mimeType: 'audio/wav',
+      size: 100,
+      data: 'data:audio/wav;base64,audiodata',
+    }
+
+    const events: StoredEvent[] = [
+      {
+        seq: 1,
+        timestamp: Date.now(),
+        sessionId: 'test-session',
+        type: 'message.start',
+        data: {
+          messageId: 'msg-1',
+          role: 'user',
+          content: 'What do you hear?',
+          attachments: [audioAttachment],
+          contextWindowId: 'window-1',
+        },
+      },
+      {
+        seq: 2,
+        timestamp: Date.now(),
+        sessionId: 'test-session',
+        type: 'message.done',
+        data: { messageId: 'msg-1' },
+      },
+    ]
+
+    const contextMessages = buildContextMessagesFromStoredEvents(events, 'window-1')
+
+    // Audio survives the vision-gated resolution step regardless of the
+    // model's vision support
+    for (const supportsVision of [true, false]) {
+      const llmMessages = await convertMessages(contextMessages, supportsVision)
+      const content = llmMessages[0]?.content as Array<{
+        type: string
+        text?: string
+        input_audio?: { data: string; format: string }
+      }>
+      expect(content).toHaveLength(2)
+      expect(content[0]).toEqual({ type: 'text', text: 'What do you hear?' })
+      expect(content[1]).toEqual({
+        type: 'input_audio',
+        input_audio: { data: 'audiodata', format: 'wav' },
+      })
+    }
+  })
+
   it('should handle multiple attachments through the full flow', async () => {
     const attachments: Attachment[] = [
       {

@@ -12,3 +12,7 @@ export const TEXT_MIME_EXACT = [
   'application/x-sh',
   'image/svg+xml',
 ]
+
+export function isTextMime(mimeType: string): boolean {
+  return TEXT_MIME_EXACT.includes(mimeType) || TEXT_MIME_PREFIXES.some((prefix) => mimeType.startsWith(prefix))
+}

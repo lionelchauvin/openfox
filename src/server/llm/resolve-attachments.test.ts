@@ -222,7 +222,29 @@ describe('resolveAttachmentsInMessages', () => {
         attachments: [
           {
             id: 'u1',
-            filename: 'audio.mp3',
+            filename: 'blob.bin',
+            mimeType: 'application/octet-stream',
+            size: 100,
+            data: 'data:application/octet-stream;base64,abc',
+          },
+        ],
+      },
+    ]
+    const result = await resolveAttachmentsInMessages(messages, true)
+    expect(result[0]?.content).toContain('blob.bin')
+    expect(result[0]?.content).toContain('application/octet-stream')
+    expect(result[0]?.attachments).toEqual([])
+  })
+
+  it('keeps audio attachments intact when vision is supported', async () => {
+    const messages: LLMMessage[] = [
+      {
+        role: 'user',
+        content: 'listen to this',
+        attachments: [
+          {
+            id: 'a1',
+            filename: 'clip.mp3',
             mimeType: 'audio/mpeg',
             size: 100,
             data: 'data:audio/mpeg;base64,abc',
@@ -231,12 +253,34 @@ describe('resolveAttachmentsInMessages', () => {
       },
     ]
     const result = await resolveAttachmentsInMessages(messages, true)
-    expect(result[0]?.content).toContain('audio.mp3')
-    expect(result[0]?.content).toContain('audio/mpeg')
-    expect(result[0]?.attachments).toEqual([])
+    expect(result[0]?.content).toBe('listen to this')
+    expect(result[0]?.attachments).toHaveLength(1)
+    expect(result[0]?.attachments?.[0]?.filename).toBe('clip.mp3')
   })
 
-  it('preserves image attachments and produces placeholder for unknown type in mixed message', async () => {
+  it('keeps audio attachments intact when vision is not supported', async () => {
+    const messages: LLMMessage[] = [
+      {
+        role: 'user',
+        content: 'listen to this',
+        attachments: [
+          {
+            id: 'a2',
+            filename: 'clip.wav',
+            mimeType: 'audio/wav',
+            size: 100,
+            data: 'data:audio/wav;base64,abc',
+          },
+        ],
+      },
+    ]
+    const result = await resolveAttachmentsInMessages(messages, false)
+    expect(result[0]?.content).toBe('listen to this')
+    expect(result[0]?.attachments).toHaveLength(1)
+    expect(result[0]?.attachments?.[0]?.mimeType).toBe('audio/wav')
+  })
+
+  it('preserves image and audio attachments in a mixed message', async () => {
     const messages: LLMMessage[] = [
       {
         role: 'user',
@@ -260,10 +304,38 @@ describe('resolveAttachmentsInMessages', () => {
       },
     ]
     const result = await resolveAttachmentsInMessages(messages, true)
+    expect(result[0]?.attachments).toHaveLength(2)
+    expect(result[0]?.attachments?.map((attachment) => attachment.filename)).toEqual(['photo.png', 'clip.mp3'])
+    expect(result[0]?.content).toBe('mixed')
+  })
+
+  it('converts images to text but keeps audio when vision is not supported in a mixed message', async () => {
+    const messages: LLMMessage[] = [
+      {
+        role: 'user',
+        content: 'mixed',
+        attachments: [
+          {
+            id: 'img2',
+            filename: 'photo.png',
+            mimeType: 'image/png',
+            size: 500,
+            data: 'data:image/png;base64,abc',
+          },
+          {
+            id: 'aud2',
+            filename: 'clip.mp3',
+            mimeType: 'audio/mpeg',
+            size: 100,
+            data: 'data:audio/mpeg;base64,abc',
+          },
+        ],
+      },
+    ]
+    const result = await resolveAttachmentsInMessages(messages, false)
     expect(result[0]?.attachments).toHaveLength(1)
-    expect(result[0]?.attachments?.[0]?.filename).toBe('photo.png')
-    expect(result[0]?.content).toContain('clip.mp3')
-    expect(result[0]?.content).toContain('audio/mpeg')
+    expect(result[0]?.attachments?.[0]?.filename).toBe('clip.mp3')
+    expect(result[0]?.content).toContain('photo.png')
   })
 
   it('handles tool messages with attachments', async () => {

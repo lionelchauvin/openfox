@@ -1212,3 +1212,60 @@ describe('llm client pure helpers', () => {
     expect(result.modelParams).toHaveProperty('topP', 0.9)
   })
 })
+
+describe('audio attachment conversion', () => {
+  const audioMessage = (mimeType: string) => [
+    {
+      role: 'user' as const,
+      content: 'listen',
+      attachments: [
+        {
+          id: 'audio-1',
+          filename: 'clip',
+          mimeType,
+          size: 4,
+          data: `data:${mimeType};base64,audiodata`,
+        },
+      ],
+    },
+  ]
+
+  const firstContent = async (mimeType: string): Promise<unknown> => {
+    const result = await convertMessages(audioMessage(mimeType), false)
+    const message = result[0] as unknown as Record<string, unknown>
+    return message['content']
+  }
+
+  it('maps the mpeg subtype to the mp3 format', async () => {
+    expect(await firstContent('audio/mpeg')).toEqual([
+      { type: 'text', text: 'listen' },
+      { type: 'input_audio', input_audio: { data: 'audiodata', format: 'mp3' } },
+    ])
+  })
+
+  it('maps mp3 and wav-family subtypes to their OpenAI-compatible formats', async () => {
+    expect(await firstContent('audio/mp3')).toEqual([
+      { type: 'text', text: 'listen' },
+      { type: 'input_audio', input_audio: { data: 'audiodata', format: 'mp3' } },
+    ])
+    expect(await firstContent('audio/wav')).toEqual([
+      { type: 'text', text: 'listen' },
+      { type: 'input_audio', input_audio: { data: 'audiodata', format: 'wav' } },
+    ])
+    expect(await firstContent('audio/x-wav')).toEqual([
+      { type: 'text', text: 'listen' },
+      { type: 'input_audio', input_audio: { data: 'audiodata', format: 'wav' } },
+    ])
+  })
+
+  it('falls back to a text placeholder for unsupported audio formats', async () => {
+    expect(await firstContent('audio/ogg')).toEqual([
+      { type: 'text', text: 'listen' },
+      { type: 'text', text: '[Audio input (audio/ogg) is not supported by this backend]' },
+    ])
+    expect(await firstContent('audio/mp4')).toEqual([
+      { type: 'text', text: 'listen' },
+      { type: 'text', text: '[Audio input (audio/mp4) is not supported by this backend]' },
+    ])
+  })
+})

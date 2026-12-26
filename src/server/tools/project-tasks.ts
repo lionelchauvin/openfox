@@ -6,7 +6,7 @@ import { OUTPUT_LIMITS } from './types.js'
 import { decodeDataUrl } from '../utils/data-url.js'
 import { isPdfBuffer, extractPdfText, processPdfContent, formatPdfErrorMessage } from './pdf-utils.js'
 import type { Attachment, ToolResult } from '../../shared/types.js'
-import { TEXT_MIME_EXACT, TEXT_MIME_PREFIXES } from '../../shared/constants.js'
+import { isTextMime } from '../../shared/constants.js'
 
 /**
  * project_tasks — agent participation on the project task board.
@@ -401,7 +401,7 @@ async function attachmentContent(attachment: Attachment, helpers: ToolHelpers): 
 
   // Same text-MIME set as the chat attachment pipeline (TEXT_MIME_EXACT + prefixes).
   // image/* was matched first, so image/svg+xml from TEXT_MIME_EXACT never lands here.
-  if (TEXT_MIME_EXACT.includes(mime) || TEXT_MIME_PREFIXES.some((p) => mime.startsWith(p))) {
+  if (isTextMime(mime)) {
     const decoded = decodeDataUrl(attachment.data)
     const text = decoded ? decoded.toString('utf-8') : attachment.data
     if (text.length > OUTPUT_LIMITS.read_file.maxBytes) {

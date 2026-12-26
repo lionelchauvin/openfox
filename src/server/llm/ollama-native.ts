@@ -139,6 +139,10 @@ function toNativeMessage(message: ChatCompletionMessageParam): Record<string, un
         if (match && match[1]) {
           imageParts.push(match[1])
         }
+      } else if (part.type === 'input_audio') {
+        // Ollama's /api/chat has no audio input — keep a visible placeholder
+        // instead of dropping the part silently
+        textParts.push(`[Audio input (${part.input_audio.format}) is not supported by this backend]`)
       }
     }
 

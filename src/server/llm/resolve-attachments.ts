@@ -1,11 +1,14 @@
 import type { LLMMessage } from './types.js'
 import type { Attachment } from '../../shared/types.js'
 import { extractPdfContent, extractPdfText } from '../tools/pdf-utils.js'
-import { TEXT_MIME_EXACT, TEXT_MIME_PREFIXES } from '../../shared/constants.js'
+import { isTextMime } from '../../shared/constants.js'
 import { contentHash, cacheSet } from '../utils/cache.js'
 import { decodeDataUrl } from '../utils/data-url.js'
 
-export type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+export type ContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+  | { type: 'input_audio'; input_audio: { data: string; format: string } }
 
 export function formatVisionFallbackDescription(filename: string | undefined, description: string): string {
   return [
@@ -75,7 +78,7 @@ export async function extractPdfBlocksFromDataUrl(data: string, filename: string
 async function resolveAttachmentToText(attachment: Attachment, supportsVision: boolean): Promise<string> {
   const mimeType = attachment.mimeType
 
-  if (TEXT_MIME_EXACT.includes(mimeType) || TEXT_MIME_PREFIXES.some((p) => mimeType.startsWith(p))) {
+  if (isTextMime(mimeType)) {
     const text = decodeDataUrl(attachment.data)?.toString('utf8') ?? attachment.data
     return `[File: ${attachment.filename || 'file'}]\n${text}`
   }
@@ -101,6 +104,8 @@ async function resolveAttachmentToText(attachment: Attachment, supportsVision: b
 const isVisionAttachment = (attachment: Attachment): boolean =>
   attachment.mimeType.startsWith('image/') || attachment.mimeType === 'application/pdf'
 
+const isAudioAttachment = (attachment: Attachment): boolean => attachment.mimeType.startsWith('audio/')
+
 export async function resolveAttachmentsInMessages(
   messages: LLMMessage[],
   supportsVision: boolean,
@@ -112,7 +117,10 @@ export async function resolveAttachmentsInMessages(
       continue
     }
 
-    if (supportsVision && msg.attachments.every(isVisionAttachment)) {
+    // Audio attachments always survive as attachments (input_audio parts);
+    // vision attachments only when the model can see them
+    const allAudio = msg.attachments.every(isAudioAttachment)
+    if (allAudio || (supportsVision && msg.attachments.every(isVisionAttachment))) {
       result.push(msg)
       continue
     }
@@ -122,7 +130,7 @@ export async function resolveAttachmentsInMessages(
     const remainingImageAttachments: Attachment[] = []
 
     for (const attachment of msg.attachments) {
-      if (supportsVision && isVisionAttachment(attachment)) {
+      if (isAudioAttachment(attachment) || (supportsVision && isVisionAttachment(attachment))) {
         remainingImageAttachments.push(attachment)
         continue
       }

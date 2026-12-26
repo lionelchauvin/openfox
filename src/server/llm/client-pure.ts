@@ -16,7 +16,7 @@ import type {
 import type { Attachment } from '../../shared/types.js'
 import type { ModelProfile } from './profiles.js'
 import type { BackendCapabilities } from './backend.js'
-import { TEXT_MIME_PREFIXES, TEXT_MIME_EXACT } from '../../shared/constants.js'
+import { isTextMime } from '../../shared/constants.js'
 import {
   extractPdfFromDataUrl,
   extractPdfBlocksFromDataUrl,
@@ -161,10 +161,18 @@ function buildAssistantMessage(
   return result
 }
 
+const AUDIO_FORMAT_BY_SUBTYPE: Record<string, 'mp3' | 'wav'> = {
+  mpeg: 'mp3',
+  mp3: 'mp3',
+  wav: 'wav',
+  wave: 'wav',
+  'x-wav': 'wav',
+}
+
 async function convertAttachment(attachment: Attachment, modelSupportsVision: boolean): Promise<AttachmentContent> {
   const mimeType = attachment.mimeType
 
-  if (TEXT_MIME_EXACT.includes(mimeType) || TEXT_MIME_PREFIXES.some((p) => mimeType.startsWith(p))) {
+  if (isTextMime(mimeType)) {
     return [{ type: 'text', text: `[File: ${attachment.filename || 'file'}]\n${attachment.data}` }]
   }
 
@@ -177,6 +185,17 @@ async function convertAttachment(attachment: Attachment, modelSupportsVision: bo
     }
     const text = await extractPdfFromDataUrl(attachment.data, attachment.filename || 'document.pdf')
     return [{ type: 'text', text }]
+  }
+
+  if (mimeType.startsWith('audio/')) {
+    const match = attachment.data.match(/^data:.*?;base64,(.+)$/)
+    const base64 = match?.[1] ?? attachment.data
+    const subtype = mimeType.split('/')[1]?.split(';')[0]?.trim()
+    const format = subtype ? AUDIO_FORMAT_BY_SUBTYPE[subtype] : undefined
+    if (!format) {
+      return [{ type: 'text', text: `[Audio input (${mimeType}) is not supported by this backend]` }]
+    }
+    return [{ type: 'input_audio', input_audio: { data: base64, format } }]
   }
 
   if (modelSupportsVision) {

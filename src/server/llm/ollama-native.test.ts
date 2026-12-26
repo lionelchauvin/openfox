@@ -195,6 +195,25 @@ describe('buildOllamaChatRequest', () => {
       },
     ])
   })
+
+  it('replaces input_audio parts with a text placeholder (Ollama has no audio input)', () => {
+    const messages = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Listen to this' },
+          { type: 'input_audio', input_audio: { data: 'audiodata', format: 'wav' } },
+        ],
+      },
+    ] as ChatCompletionMessageParam[]
+    const body = buildOllamaChatRequest(streamParams({ messages }))
+    expect(body['messages']).toEqual([
+      {
+        role: 'user',
+        content: 'Listen to this\n[Audio input (wav) is not supported by this backend]',
+      },
+    ])
+  })
 })
 
 describe('parseOllamaChatResponse', () => {
