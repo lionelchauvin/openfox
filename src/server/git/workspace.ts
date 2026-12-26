@@ -7,6 +7,7 @@ import { isDirectoryEntry } from '../utils/fs.js'
 import { gitSpawnEnv } from './env.js'
 import { loadWorkspaceConfig } from './workspace-config.js'
 import { getProjectByWorkdir } from '../db/projects.js'
+import type { WorkspaceInfo, BranchInfo, WorkspaceResult } from './types.js'
 
 function captureStdout(cwd: string, args: string[]): Promise<string | null> {
   return new Promise((resolvePromise) => {
@@ -69,11 +70,6 @@ export function getDefaultGlobalWorkspacesDir(projectName: string): string {
 
 export function getGitBranch(cwd: string): Promise<string | null> {
   return captureStdout(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']).then((r) => r?.trim() ?? null)
-}
-
-export interface BranchInfo {
-  name: string
-  current: boolean
 }
 
 export function listBranches(cwd: string): Promise<BranchInfo[]> {
@@ -226,12 +222,6 @@ export async function checkoutBranchFromSharedSource(wsPath: string, branch: str
   }
 }
 
-export interface WorkspaceInfo {
-  path: string
-  name: string
-  branch: string | null
-}
-
 export async function workspaceExists(projectName: string, name: string, projectDir: string): Promise<boolean> {
   const dir = await getWorkspacesDir(projectName, projectDir)
   const wsPath = resolve(dir, name)
@@ -259,11 +249,6 @@ export async function listWorkspaces(projectName: string, projectDir: string): P
   } catch {
     return []
   }
-}
-
-export interface WorkspaceResult {
-  path: string
-  name: string
 }
 
 export async function ensureWorkspace(
