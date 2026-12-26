@@ -2024,6 +2024,8 @@ describe('createWebSocketServer', () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
     expect(runChatTurnMock).toHaveBeenCalled()
     expect(runChatTurnMock.mock.calls[0]![0].sessionId).toBe('session-1')
+    // runChatTurn leaves isRunning=true — the turn cleanup must reset it
+    expect(sessionManager.setRunning).toHaveBeenCalledWith('session-1', false)
 
     clearLLMFailure('session-1')
     await harness.close()
