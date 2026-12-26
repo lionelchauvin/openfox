@@ -420,6 +420,52 @@ describe('Session Name Generator', () => {
       expect(stateMsg.payload.activeWorkflowExecution).toEqual(waitingExec)
     })
 
+    it('discards the generated name when the title was set while generation was in flight', async () => {
+      const { getRuntimeConfig } = await import('../runtime-config.js')
+      ;(getRuntimeConfig as any).mockReturnValue({ disableAutoSessionTitle: false })
+
+      const defaultTitleSession = {
+        id: 'test-session',
+        metadata: { title: 'Session 1' },
+      } as unknown as Session
+      const renamedSession = {
+        id: 'test-session',
+        metadata: { title: 'User-set title' },
+      } as unknown as Session
+      const sessionManager = {
+        getSession: vi.fn().mockReturnValueOnce(defaultTitleSession).mockReturnValue(renamedSession),
+        resolveEffectiveProviderModel: vi.fn(() => ({ providerId: null, model: null })),
+      }
+      const client = {
+        complete: vi.fn().mockResolvedValue({
+          id: 'test-id',
+          content: 'Generated title',
+          finishReason: 'stop',
+          usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        }),
+      }
+      const broadcastForSession = vi.fn()
+      const eventStore = {
+        getEventsSinceSnapshot: vi.fn().mockReturnValue({ snapshot: undefined, events: [] }),
+        append: vi.fn(),
+      }
+
+      await generateSessionNameForSession('test-session', 'Hello', {
+        sessionManager: sessionManager as any,
+        providerManager: {
+          getProviders: vi.fn().mockReturnValue([]),
+          getCurrentModel: vi.fn().mockReturnValue(null),
+        } as any,
+        broadcastForSession,
+        eventStore: eventStore as any,
+        getLLMClient: () => client as any,
+      })
+
+      expect(client.complete).toHaveBeenCalledOnce()
+      expect(eventStore.append).not.toHaveBeenCalled()
+      expect(broadcastForSession).not.toHaveBeenCalled()
+    })
+
     it('uses the session provider client instead of mutating the active provider client', async () => {
       const { getRuntimeConfig } = await import('../runtime-config.js')
       ;(getRuntimeConfig as any).mockReturnValue({ disableAutoSessionTitle: false })

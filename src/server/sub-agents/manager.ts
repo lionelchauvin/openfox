@@ -134,6 +134,14 @@ export async function loadGitIgnoreRules(workdir: string): Promise<string> {
 // Execution
 // ============================================================================
 
+const activeSubAgentControllers = new Map<string, AbortController>()
+
+/** The per-child controller of a running sub-agent, so a client can cancel a
+ *  single sub-agent without aborting the parent turn. */
+export function getActiveSubAgentController(subAgentId: string): AbortController | undefined {
+  return activeSubAgentControllers.get(subAgentId)
+}
+
 export async function executeSubAgent(options: SubAgentExecutionOptions): Promise<SubAgentResult> {
   const {
     subAgentType,
@@ -318,6 +326,8 @@ export async function executeSubAgent(options: SubAgentExecutionOptions): Promis
   // Mark this sub-agent as active so system-generated events (e.g. tool/prompt
   // drift reminders) are scoped to its window instead of the main session.
   sessionManager.setActiveSubAgent(sessionId, { subAgentId, subAgentType })
+  const childController = new AbortController()
+  activeSubAgentControllers.set(subAgentId, childController)
   let loopResult: Awaited<ReturnType<typeof runTopLevelAgentLoop>>
   try {
     loopResult = await runTopLevelAgentLoop(
@@ -331,7 +341,7 @@ export async function executeSubAgent(options: SubAgentExecutionOptions): Promis
         providerManager,
         // When an override is active, use its model settings (or empty to avoid leaking session settings)
         ...(hasOverride ? { modelSettings: overrideModelSettings ?? {} } : {}),
-        signal,
+        signal: signal ? AbortSignal.any([signal, childController.signal]) : childController.signal,
         onMessage,
         assembleRequest: async (input) =>
           createAssemblyResult({
@@ -359,6 +369,7 @@ export async function executeSubAgent(options: SubAgentExecutionOptions): Promis
     )
   } finally {
     sessionManager.setActiveSubAgent(sessionId, undefined)
+    activeSubAgentControllers.delete(subAgentId)
   }
 
   // --- Build result ---

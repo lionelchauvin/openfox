@@ -1,6 +1,7 @@
 ---
 id: commit-push
 name: Commit & Push
+description: Commit the current changes and push to the remote
 agentMode: builder
 ---
 

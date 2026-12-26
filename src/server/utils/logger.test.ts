@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getDefaultLogLevel, logger, setLogLevel } from './logger.js'
+import { getDefaultLogLevel, logger, setLogLevel, setLoggerStream } from './logger.js'
 
 describe('logger', () => {
   const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {})
@@ -16,6 +16,21 @@ describe('logger', () => {
 
   afterEach(() => {
     setLogLevel('info')
+  })
+
+  it('writes to the configured stream when setLoggerStream is used', () => {
+    const lines: string[] = []
+    setLoggerStream({
+      write: (data: string) => {
+        lines.push(data)
+        return true
+      },
+    } as NodeJS.WritableStream)
+    setLogLevel('debug')
+    logger.debug('stream message')
+    expect(debugSpy).not.toHaveBeenCalled()
+    expect(lines).toEqual([expect.stringContaining('[DEBUG] stream message')])
+    setLoggerStream(undefined)
   })
 
   it('uses mode defaults and respects log filtering', () => {

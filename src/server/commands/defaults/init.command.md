@@ -1,6 +1,7 @@
 ---
 id: init
 name: Init
+description: Generate or refresh the AGENTS.md project guide from the codebase
 agentMode: builder
 ---
 

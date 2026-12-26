@@ -366,11 +366,22 @@ export async function generateSessionNameForSession(
       name = name.substring(0, 47) + '...'
     }
     if (name.length >= 3) {
-      applyGeneratedSessionName(sessionId, name, {
-        sessionManager,
-        eventStore,
-        broadcastForSession,
-      })
+      // Re-check against the current title: it may have been set while
+      // generation was in flight (e.g. via session/set_title or a rename) —
+      // a client-set title wins over the generated one (ACP spec)
+      const currentSession = sessionManager.getSession(sessionId)
+      if (
+        currentSession &&
+        needsNameGenerationCheck(sessionId, currentSession.metadata.title, getSessionMessageCount(sessionId))
+      ) {
+        applyGeneratedSessionName(sessionId, name, {
+          sessionManager,
+          eventStore,
+          broadcastForSession,
+        })
+      } else {
+        logger.debug('Session name generation discarded: title no longer needs generation', { sessionId, name })
+      }
     } else {
       logger.debug('Session name too short', { sessionId, name })
     }

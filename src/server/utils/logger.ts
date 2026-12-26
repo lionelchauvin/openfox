@@ -9,6 +9,29 @@ const LEVELS: Record<LogLevel, number> = {
 }
 
 let currentLevel: LogLevel = 'info'
+let stream: NodeJS.WritableStream | undefined
+
+export function setLoggerStream(output: NodeJS.WritableStream | undefined): void {
+  stream = output
+}
+
+function emit(level: LogLevel, formatted: string): void {
+  if (stream) {
+    stream.write(formatted + '\n')
+    return
+  }
+  if (level === 'warn') {
+    console.warn(formatted)
+  } else if (level === 'error') {
+    console.error(formatted)
+  } else if (level === 'debug') {
+    // eslint-disable-next-line no-console
+    console.debug(formatted)
+  } else {
+    // eslint-disable-next-line no-console
+    console.info(formatted)
+  }
+}
 
 export function setLogLevel(level?: LogLevel, mode?: Mode): void {
   // Use mode-based default if no level specified
@@ -41,27 +64,25 @@ function formatMessage(level: LogLevel, message: string, context?: Record<string
 export const logger = {
   debug(message: string, context?: Record<string, unknown>): void {
     if (shouldLog('debug')) {
-      // eslint-disable-next-line no-console
-      console.debug(formatMessage('debug', message, context))
+      emit('debug', formatMessage('debug', message, context))
     }
   },
 
   info(message: string, context?: Record<string, unknown>): void {
     if (shouldLog('info')) {
-      // eslint-disable-next-line no-console
-      console.info(formatMessage('info', message, context))
+      emit('info', formatMessage('info', message, context))
     }
   },
 
   warn(message: string, context?: Record<string, unknown>): void {
     if (shouldLog('warn')) {
-      console.warn(formatMessage('warn', message, context))
+      emit('warn', formatMessage('warn', message, context))
     }
   },
 
   error(message: string, context?: Record<string, unknown>): void {
     if (shouldLog('error')) {
-      console.error(formatMessage('error', message, context))
+      emit('error', formatMessage('error', message, context))
     }
   },
 }

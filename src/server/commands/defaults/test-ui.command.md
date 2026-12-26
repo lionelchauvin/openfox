@@ -1,6 +1,7 @@
 ---
 id: test-ui
 name: Test UI
+description: Exercise the current feature in the browser using the playwright skill
 agentMode: builder
 ---
 

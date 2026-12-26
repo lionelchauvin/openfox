@@ -1,6 +1,7 @@
 ---
 id: mark-done
 name: Mark Task as Done
+description: Mark the task bound to this session as done on the task board
 ---
 
 Mark the task you are currently working on as done using the `project_tasks` tool.
