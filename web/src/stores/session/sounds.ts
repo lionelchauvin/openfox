@@ -19,7 +19,7 @@ export function handleGlobalSoundEffects(message: ServerMessage, state: SessionS
     const payload = message.payload as ChatDonePayload
     const resolvedAgent = resolveAgentType(state, message.sessionId)
     const agent = payload.agentType ?? resolvedAgent
-    if (payload.reason === 'complete' || payload.reason === 'refusal') {
+    if (payload.reason === 'complete' || payload.reason === 'refusal' || payload.reason === 'max_turn_requests') {
       playNotification(agent)
     }
     if (payload.reason === 'waiting_for_user') {

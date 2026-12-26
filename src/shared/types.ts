@@ -483,7 +483,7 @@ export interface Attachment {
 }
 
 export type ChatDoneReason =
-  'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done' | 'refusal'
+  'complete' | 'stopped' | 'error' | 'waiting_for_user' | 'truncated' | 'step_done' | 'refusal' | 'max_turn_requests'
 
 export interface Message {
   id: string
@@ -952,6 +952,7 @@ export interface Config {
     maxIterations: number
     maxConsecutiveFailures: number
     toolTimeout: number
+    maxTurnRequests?: number
     /** Auto-loop patterns: when LLM response matches, auto-inject a response */
     autoPatterns?: Array<{ pattern: string; response: string }>
   }

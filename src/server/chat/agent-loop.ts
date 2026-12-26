@@ -36,6 +36,7 @@ import { getCurrentContextWindowId, getCurrentWindowMessageOptions } from '../ev
 import { getAllInstructions } from '../context/instructions.js'
 import { getEnabledSkillMetadata } from '../skills/registry.js'
 import { getRuntimeConfig } from '../runtime-config.js'
+import { DEFAULT_MAX_TURN_REQUESTS } from '../config.js'
 import { getGlobalConfigDir } from '../../cli/paths.js'
 import { getSetting, SETTINGS_KEYS } from '../db/settings.js'
 import {
@@ -284,6 +285,7 @@ export async function runTopLevelAgentLoop(
   const retryLimiter: RetryLimiter = createRetryLimiter(config.maxRetriesPerTurn ?? 10)
   let truncationRetryCount = 0
   let contextRetryCount = 0
+  let llmRequestCount = 0
   let pendingToolResultTokens = 0
   let returnValueContent: string | undefined
   let returnValueResult: string | undefined
@@ -689,6 +691,7 @@ export async function runTopLevelAgentLoop(
         result.modelParams,
         result.usage,
       )
+      llmRequestCount += 1
       // Accumulate wall-clock thinking time across LLM attempts in this turn.
       if (result.thinkingDurationMs !== undefined) {
         turnMetrics.addThinkingTime(result.thinkingDurationMs)
@@ -719,6 +722,22 @@ export async function runTopLevelAgentLoop(
           }),
         )
         append(createChatDoneEvent(assistantMsgId, 'refusal', refusalStats, agentType))
+        break
+      }
+
+      const maxTurnRequests = runtimeConfig.agent?.maxTurnRequests ?? DEFAULT_MAX_TURN_REQUESTS
+      const wantsAnotherRequest = result.toolCalls.length > 0 || result.finishReason === 'length'
+      if (maxTurnRequests > 0 && llmRequestCount >= maxTurnRequests && wantsAnotherRequest) {
+        const capStats = turnMetrics.buildStats(statsIdentity, mode)
+        append(
+          createMessageDoneEvent(assistantMsgId, {
+            segments: result.segments,
+            stats: capStats,
+            partial: true,
+          }),
+        )
+        append(createChatDoneEvent(assistantMsgId, 'max_turn_requests', capStats, agentType))
+        emitCompactionFailed('Compaction interrupted: max turn requests limit reached')
         break
       }
 

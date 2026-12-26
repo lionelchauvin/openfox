@@ -3,6 +3,8 @@ import type { Config, LlmBackend } from '../shared/types.js'
 
 const backendSchema = z.enum(['vllm', 'sglang', 'ollama', 'llamacpp', 'unknown']).default('unknown')
 
+export const DEFAULT_MAX_TURN_REQUESTS = 50
+
 const envSchema = z.object({
   // New env var name, with fallback to old name for backward compatibility
   OPENFOX_LLM_URL: z.string().url().optional(),
@@ -10,6 +12,7 @@ const envSchema = z.object({
   OPENFOX_BACKEND: backendSchema,
   OPENFOX_MODEL_NAME: z.string().default(''),
   OPENFOX_MAX_CONTEXT: z.coerce.number().default(200000),
+  OPENFOX_MAX_TURN_REQUESTS: z.coerce.number().default(DEFAULT_MAX_TURN_REQUESTS),
   OPENFOX_PORT: z.coerce.number().default(10369),
   OPENFOX_HOST: z.string().optional(),
   OPENFOX_WORKDIR: z.string().optional(),
@@ -56,6 +59,7 @@ export function loadConfig(): Config {
       maxIterations: 10,
       maxConsecutiveFailures: 3,
       toolTimeout: 300_000,
+      maxTurnRequests: env.OPENFOX_MAX_TURN_REQUESTS,
     },
     server: {
       port: env.OPENFOX_PORT,

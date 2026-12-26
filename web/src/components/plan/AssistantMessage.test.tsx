@@ -117,6 +117,26 @@ describe('AssistantMessage', () => {
     expect(html).not.toContain('Aborted')
   })
 
+  it('renders a max-turn-requests banner instead of the Aborted badge', () => {
+    const html = renderToStaticMarkup(
+      <AssistantMessage
+        message={{
+          id: 'assistant-1',
+          role: 'assistant',
+          content: 'Partial answer',
+          timestamp: '2024-01-01T00:00:00.000Z',
+          tokenCount: 0,
+          isStreaming: false,
+          partial: true,
+          completeReason: 'max_turn_requests',
+        }}
+      />,
+    )
+
+    expect(html).toContain('Stopped — the maximum number of LLM requests per turn was reached.')
+    expect(html).not.toContain('Aborted')
+  })
+
   it('renders the truncated banner instead of the Aborted badge', () => {
     const html = renderToStaticMarkup(
       <AssistantMessage

@@ -30,7 +30,7 @@ interface AssistantMessageProps {
 }
 
 function hasSpecificPartialBanner(reason: ChatDoneReason | undefined): boolean {
-  return reason === 'truncated' || reason === 'refusal'
+  return reason === 'truncated' || reason === 'refusal' || reason === 'max_turn_requests'
 }
 
 // Display element types for rendering
@@ -390,6 +390,18 @@ export const AssistantMessage = memo(function AssistantMessage({
               {t({
                 en: 'The model refused to respond to this request.',
                 fr: 'Le modèle a refusé de répondre à cette demande.',
+              })}
+            </span>
+          </div>
+        )}
+
+        {message.completeReason === 'max_turn_requests' && (
+          <div className="flex items-center gap-1.5 text-[10px] text-accent-warning mt-1">
+            <WarningSmallIcon />
+            <span>
+              {t({
+                en: 'Stopped — the maximum number of LLM requests per turn was reached.',
+                fr: 'Arrêté — le nombre maximal de requêtes LLM par tour a été atteint.',
               })}
             </span>
           </div>

@@ -2959,4 +2959,38 @@ describe('turn stop reasons', () => {
 
     expect(chatDoneReasons()).toEqual(['refusal'])
   })
+
+  it('emits max_turn_requests when the per-turn request cap is reached', async () => {
+    ;(getRuntimeConfig as any).mockReturnValue({
+      ...defaultRuntimeConfig,
+      agent: { toolTimeout: 60000, maxTurnRequests: 1 },
+    })
+    ;(consumeStreamGenerator as any).mockResolvedValue({
+      content: 'partial',
+      toolCalls: [],
+      segments: [],
+      usage: { promptTokens: 10, completionTokens: 5 },
+      timing: { ttft: 0.1, completionTime: 0.5, tps: 10, prefillTps: 100 },
+      aborted: false,
+      finishReason: 'length',
+      modelParams: {},
+    })
+
+    await runTopLevelAgentLoop(makeConfig(), mockTurnMetrics)
+
+    expect(chatDoneReasons()).toEqual(['max_turn_requests'])
+    // The cap stops the turn before the truncation retry would fire again
+    expect((streamLLMPure as any).mock.calls.length).toBe(1)
+  })
+
+  it('still completes normally on the last allowed request', async () => {
+    ;(getRuntimeConfig as any).mockReturnValue({
+      ...defaultRuntimeConfig,
+      agent: { toolTimeout: 60000, maxTurnRequests: 1 },
+    })
+
+    await runTopLevelAgentLoop(makeConfig(), mockTurnMetrics)
+
+    expect(chatDoneReasons()).toEqual(['complete'])
+  })
 })
