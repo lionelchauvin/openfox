@@ -873,71 +873,52 @@ export async function createAcpServer(config: Config): Promise<void> {
                 modeId?: string
               }
 
-              // Try to get projectId from params, or derive from cwd if available
               let projectId: string
-              if (params && typeof params.projectId === 'string') {
-                projectId = params.projectId
-              } else if (params && typeof params.cwd === 'string') {
-                // Derive projectId from cwd
-                const path = await import('node:path')
-                const fs = await import('node:fs/promises')
-                const { getProjectByWorkdir } = await import('../db/projects.js')
-
-                const cwd = params.cwd
-
-                // IMPORTANT: The cwd parameter in session/new should NOT be mapped
-                // It should be the actual filesystem path for project lookup
-                // The prefix mapping is only for the workdir in config, not for cwd
-
+              const path = await import('node:path')
+              const fs = await import('node:fs/promises')
+              const directoryExists = async (directory: string): Promise<boolean> => {
                 try {
-                  // Check if cwd contains .openfox directory
-                  const openfoxPath = path.join(cwd, '.openfox')
-                  const exists = await fs.access(openfoxPath).then(
-                    () => true,
-                    () => false,
-                  )
-
-                  if (exists) {
-                    // If .openfox exists, look up the project by workdir
-                    const project = getProjectByWorkdir(cwd)
-                    if (project) {
-                      projectId = project.id
-                    } else {
-                      // Project not found in database, use cwd as projectId
-                      // The session manager will handle this
-                      projectId = cwd
-                    }
-                  } else {
-                    // If .openfox doesn't exist, try to map cwd using clientWorkspace
-                    // This handles cases where the client sends a path that needs to be remapped
-                    const mappedPath = toWorkspacePath(cwd, config.clientWorkspace, config.serverWorkspace)
-                    if (mappedPath !== cwd) {
-                      const mappedOpenfoxPath = path.join(mappedPath, '.openfox')
-                      const mappedExists = await fs.access(mappedOpenfoxPath).then(
-                        () => true,
-                        () => false,
-                      )
-
-                      if (mappedExists) {
-                        const project = getProjectByWorkdir(mappedPath)
-                        if (project) {
-                          projectId = project.id
-                        } else {
-                          projectId = mappedPath
-                        }
-                      } else {
-                        // Still not found, use the original cwd
-                        projectId = cwd
-                      }
-                    } else {
-                      // If .openfox doesn't exist, use cwd as projectId anyway
-                      // The session manager will handle invalid projects
-                      projectId = cwd
-                    }
-                  }
+                  return (await fs.stat(directory)).isDirectory()
                 } catch {
-                  // If we can't check, try to use cwd as projectId anyway
-                  projectId = cwd
+                  return false
+                }
+              }
+
+              if (params && typeof params.projectId === 'string') {
+                const requestedProject = sessionManager.getProject(params.projectId)
+                if (!requestedProject) {
+                  response.error = { code: -32602, message: 'Invalid parameters', data: 'Project not found' }
+                  break
+                }
+                projectId = requestedProject.id
+              } else if (params && typeof params.cwd === 'string') {
+                const cwd = path.resolve(params.cwd)
+                const mappedPath = toWorkspacePath(cwd, config.clientWorkspace, config.serverWorkspace)
+                const { createProject, getProjectByWorkdir } = await import('../db/projects.js')
+
+                const project =
+                  getProjectByWorkdir(cwd) ?? (mappedPath !== cwd ? getProjectByWorkdir(mappedPath) : null)
+                if (project) {
+                  if (!(await directoryExists(project.workdir))) {
+                    response.error = {
+                      code: -32602,
+                      message: 'Invalid parameters',
+                      data: 'Project directory not found',
+                    }
+                    break
+                  }
+                  projectId = project.id
+                } else {
+                  const registrationPath = (await directoryExists(mappedPath)) ? mappedPath : null
+                  if (!registrationPath) {
+                    response.error = {
+                      code: -32602,
+                      message: 'Invalid parameters',
+                      data: 'Project directory not found',
+                    }
+                    break
+                  }
+                  projectId = createProject(path.basename(registrationPath), registrationPath).id
                 }
               } else {
                 response.error = { code: -32602, message: 'Invalid parameters', data: 'projectId or cwd is required' }
@@ -949,7 +930,6 @@ export async function createAcpServer(config: Config): Promise<void> {
                 response.error = { code: -32602, message: 'Invalid parameters', data: 'Project not found' }
                 break
               }
-
               const agents = await loadAllAgentsDefault(project.workdir)
               let modeId: string | undefined
               if (params.modeId !== undefined) {

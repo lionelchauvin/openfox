@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createAcpServer } from './server.js'
-import { createProject } from '../db/projects.js'
+import { createProject, getProjectByWorkdir } from '../db/projects.js'
 import { setLogLevel } from '../utils/logger.js'
 import type { Config, Provider, Session } from '../../shared/types.js'
 
@@ -71,7 +71,8 @@ vi.mock('../provider-manager.js', () => ({
   },
 }))
 
-vi.mock('../session/manager.js', () => {
+vi.mock('../session/manager.js', async () => {
+  const { getProject: getProjectById } = await import('../db/projects.js')
   class MockSessionManager {
     sessions = new Map<string, Session>()
     constructor(_providerManager: unknown) {
@@ -81,7 +82,8 @@ vi.mock('../session/manager.js', () => {
       return this.sessions.get(sessionId) ?? null
     }
     createSession(projectId: string, title?: string, providerId?: string | null, providerModel?: string | null) {
-      const session = makeSession('new-session', projectId)
+      const project = getProjectById(projectId)
+      const session = makeSession('new-session', projectId, project?.workdir ?? projectId)
       shared.createSessionCalls.push([projectId, title ?? 'New Session', providerId ?? null, providerModel ?? null])
       session.providerId = providerId ?? null
       session.providerModel = providerModel ?? null
@@ -117,7 +119,7 @@ vi.mock('../session/manager.js', () => {
       return shared.effectiveModel
     }
     getProject(projectId: string) {
-      return { id: projectId, workdir: projectId }
+      return getProjectById(projectId)
     }
     getProjectWorkdir(sessionId: string) {
       return this.sessions.get(sessionId)?.workdir ?? ''
@@ -135,10 +137,10 @@ vi.mock('../session/manager.js', () => {
     deleteSession() {}
     renameSession() {}
   }
-  const makeSession = (id: string, projectId: string): Session => ({
+  const makeSession = (id: string, projectId: string, workdir = projectId): Session => ({
     id,
     projectId,
-    workdir: projectId,
+    workdir,
     mode: 'builder' as Session['mode'],
     phase: 'build' as Session['phase'],
     isRunning: false,
@@ -253,52 +255,101 @@ describe('ACP session/new project lookup from cwd', () => {
     }
   })
 
-  it('uses the database project id when cwd contains .openfox and a project matches', async () => {
+  it('uses the database project id when cwd matches a registered project', async () => {
     await startServer()
     const cwd = await mkTempDir('acp-lookup-known-')
-    await mkdir(join(cwd, '.openfox'))
     const project = createProject('Lookup Project', cwd)
 
     const response = await sendRequestAndParse('session/new', { cwd })
 
     expect(response.error).toBeUndefined()
+    expect(response.result).toMatchObject({ sessionId: 'new-session' })
     expect(shared.createSessionCalls).toEqual([[project.id, 'New Session', null, null]])
   })
 
-  it('falls back to cwd when .openfox exists but no project matches the workdir', async () => {
-    await startServer()
-    const cwd = await mkTempDir('acp-lookup-unknown-')
-    await mkdir(join(cwd, '.openfox'))
-
-    const response = await sendRequestAndParse('session/new', { cwd })
-
-    expect(response.error).toBeUndefined()
-    expect(shared.createSessionCalls).toEqual([[cwd, 'New Session', null, null]])
-  })
-
-  it('falls back to cwd when there is no .openfox directory', async () => {
-    await startServer()
-    const cwd = await mkTempDir('acp-lookup-no-openfox-')
-
-    const response = await sendRequestAndParse('session/new', { cwd })
-
-    expect(response.error).toBeUndefined()
-    expect(shared.createSessionCalls).toEqual([[cwd, 'New Session', null, null]])
-  })
-
-  it('maps cwd through clientWorkspace before looking up the project', async () => {
+  it('resolves a registered project through client/server workspace mapping', async () => {
     const clientRoot = await mkTempDir('acp-lookup-client-')
     const serverRoot = await mkTempDir('acp-lookup-server-')
     const clientProj = join(clientRoot, 'proj')
     const serverProj = join(serverRoot, 'proj')
-    await mkdir(join(serverProj, '.openfox'), { recursive: true })
+    await mkdir(serverProj, { recursive: true })
+    await startServer({ clientWorkspace: clientRoot, serverWorkspace: serverRoot })
     const project = createProject('Mapped Project', serverProj)
+
+    const response = await sendRequestAndParse('session/new', { cwd: clientProj })
+
+    expect(response.error).toBeUndefined()
+    expect(response.result).toMatchObject({ sessionId: 'new-session' })
+    expect(shared.createSessionCalls).toEqual([[project.id, 'New Session', null, null]])
+  })
+
+  it('auto-registers an existing mapped server directory', async () => {
+    const clientRoot = await mkTempDir('acp-lookup-client-')
+    const serverRoot = await mkTempDir('acp-lookup-server-')
+    const clientProj = join(clientRoot, 'proj')
+    const serverProj = join(serverRoot, 'proj')
+    await mkdir(serverProj, { recursive: true })
     await startServer({ clientWorkspace: clientRoot, serverWorkspace: serverRoot })
 
     const response = await sendRequestAndParse('session/new', { cwd: clientProj })
 
     expect(response.error).toBeUndefined()
+    expect(response.result).toMatchObject({ sessionId: 'new-session' })
+    expect(shared.createSessionCalls).toHaveLength(1)
+    const [projectId] = shared.createSessionCalls[0] ?? []
+    const project = getProjectByWorkdir(serverProj)
+    expect(projectId).not.toBe(serverProj)
+    expect(project?.id).toBe(projectId)
+    expect(project?.workdir).toBe(serverProj)
+    expect(getProjectByWorkdir(clientProj)).toBeNull()
+  })
+
+  it('normalizes a trailing slash before project lookup and registration', async () => {
+    await startServer()
+    const cwd = await mkTempDir('acp-lookup-normalized-')
+    const project = createProject('Normalized Project', cwd)
+
+    const response = await sendRequestAndParse('session/new', { cwd: `${cwd}/` })
+
+    expect(response.error).toBeUndefined()
     expect(shared.createSessionCalls).toEqual([[project.id, 'New Session', null, null]])
+    expect(getProjectByWorkdir(`${cwd}/`)).toBeNull()
+  })
+
+  it('rejects a registered project whose workdir is missing', async () => {
+    await startServer()
+    const cwd = await mkTempDir('acp-lookup-deleted-')
+    createProject('Deleted Project', cwd)
+    await rm(cwd, { recursive: true })
+
+    const response = await sendRequestAndParse('session/new', { cwd })
+
+    expect(response.error).toMatchObject({ code: -32602, data: 'Project directory not found' })
+    expect(shared.createSessionCalls).toEqual([])
+  })
+
+  it('rejects a missing directory without creating a session', async () => {
+    const clientRoot = await mkTempDir('acp-lookup-client-')
+    const serverRoot = await mkTempDir('acp-lookup-server-')
+    const clientProj = join(clientRoot, 'missing')
+    const serverProj = join(serverRoot, 'missing')
+    await startServer({ clientWorkspace: clientRoot, serverWorkspace: serverRoot })
+
+    const response = await sendRequestAndParse('session/new', { cwd: clientProj })
+
+    expect(response.error).toMatchObject({ code: -32602, data: 'Project directory not found' })
+    expect(shared.createSessionCalls).toEqual([])
+    expect(getProjectByWorkdir(serverProj)).toBeNull()
+  })
+
+  it('does not accept a filesystem path as projectId', async () => {
+    await startServer()
+    const cwd = await mkTempDir('acp-lookup-path-')
+
+    const response = await sendRequestAndParse('session/new', { projectId: cwd })
+
+    expect(response.error).toMatchObject({ code: -32602, data: 'Project not found' })
+    expect(shared.createSessionCalls).toEqual([])
   })
 
   it('rejects session/new without projectId or cwd', async () => {
