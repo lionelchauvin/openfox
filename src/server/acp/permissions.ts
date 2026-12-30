@@ -1,5 +1,11 @@
 import type { AcpToolKind } from './notifications.js'
-import { createOutboundIdAllocator, takePendingResponse } from './client-fs.js'
+import {
+  cancelPendingRequests,
+  cancelPendingRequestsForSession,
+  createOutboundIdAllocator,
+  resolvePendingResponse,
+  settlePendingRequest,
+} from './client-fs.js'
 
 export interface PermissionOption {
   optionId: string
@@ -94,21 +100,19 @@ export class PermissionTracker {
   }
 
   handleResponse(response: { id?: unknown; result?: { outcome?: unknown } | undefined; error?: unknown }): boolean {
-    const pending = takePendingResponse(this.pending, response)
-    if (pending === undefined) {
-      return false
-    }
-    if (response.error !== undefined && response.error !== null) {
-      pending.resolve({ ...DENY })
-      return true
-    }
-    const outcome = response.result?.outcome as { outcome?: unknown; optionId?: unknown } | undefined
-    if (outcome?.outcome === 'selected' && typeof outcome.optionId === 'string') {
-      pending.resolve(permissionOutcomeToDecision(outcome.optionId))
-    } else {
-      pending.resolve({ ...DENY })
-    }
-    return true
+    return resolvePendingResponse(
+      this.pending,
+      response,
+      (pending) => pending.resolve({ ...DENY }),
+      (pending, response) => {
+        const outcome = response.result?.outcome as { outcome?: unknown; optionId?: unknown } | undefined
+        if (outcome?.outcome === 'selected' && typeof outcome.optionId === 'string') {
+          pending.resolve(permissionOutcomeToDecision(outcome.optionId))
+        } else {
+          pending.resolve({ ...DENY })
+        }
+      },
+    )
   }
 
   hasPendingCallId(callId: string): boolean {
@@ -120,55 +124,22 @@ export class PermissionTracker {
     return false
   }
 
-  // Settle a pending request as denied. The -32800 frame is only written
-  // when a write callback is given — the client may already be gone
-  // (stdin close), and writing to the closed pipe would throw EPIPE.
-  private settle(id: number, write: ((line: string) => void) | undefined): void {
-    const pending = this.pending.get(id)
-    if (!pending) {
-      return
-    }
-    this.pending.delete(id)
-    if (write) {
-      write(
-        JSON.stringify({
-          jsonrpc: '2.0',
-          id,
-          error: { code: -32800, message: 'Request cancelled' },
-        }) + '\n',
-      )
-    }
-    pending.resolve({ ...DENY })
-  }
-
   cancelByCallId(callId: string, write?: (line: string) => void): boolean {
-    let cancelled = false
-    for (const [id, pending] of this.pending) {
-      if (pending.callId === callId) {
-        this.settle(id, write)
-        cancelled = true
-      }
-    }
-    return cancelled
+    return (
+      cancelPendingRequests(
+        this.pending,
+        (pending) => pending.callId === callId,
+        write,
+        (pending) => pending.resolve({ ...DENY }),
+      ) > 0
+    )
   }
 
   cancelByRequestId(requestId: number, write?: (line: string) => void): boolean {
-    if (!this.pending.has(requestId)) {
-      return false
-    }
-    this.settle(requestId, write)
-    return true
+    return settlePendingRequest(this.pending, requestId, write, (pending) => pending.resolve({ ...DENY }))
   }
 
   cancelForSession(sessionId: string, write?: (line: string) => void): number {
-    let count = 0
-    for (const [id, pending] of Array.from(this.pending.entries())) {
-      if (pending.sessionId !== sessionId) {
-        continue
-      }
-      this.settle(id, write)
-      count++
-    }
-    return count
+    return cancelPendingRequestsForSession(this.pending, sessionId, write, (pending) => pending.resolve({ ...DENY }))
   }
 }

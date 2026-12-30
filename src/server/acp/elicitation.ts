@@ -1,5 +1,11 @@
 import type { ChoiceOption } from '../../shared/protocol.js'
-import { createOutboundIdAllocator, takePendingResponse } from './client-fs.js'
+import {
+  cancelPendingRequests,
+  cancelPendingRequestsForSession,
+  createOutboundIdAllocator,
+  resolvePendingResponse,
+  settlePendingRequest,
+} from './client-fs.js'
 
 export type AskUserType = 'text' | 'confirm' | 'choice'
 
@@ -94,75 +100,45 @@ export class ElicitationTracker {
     result?: { action?: unknown; content?: unknown } | undefined
     error?: unknown
   }): boolean {
-    const pending = takePendingResponse(this.pending, response)
-    if (pending === undefined) {
-      return false
-    }
-    if (response.error !== undefined && response.error !== null) {
-      pending.resolve({ kind: 'cancel' })
-    } else if (response.result?.action === 'accept') {
-      const rawContent = response.result?.content
-      pending.resolve({
-        kind: 'accept',
-        content: rawContent !== null && typeof rawContent === 'object' ? (rawContent as Record<string, unknown>) : null,
-      })
-    } else if (response.result?.action === 'decline') {
-      pending.resolve({ kind: 'decline' })
-    } else {
-      pending.resolve({ kind: 'cancel' })
-    }
-    return true
-  }
-
-  // Settle a pending request as cancelled. The -32800 frame is only written
-  // when a write callback is given — the client may already be gone
-  // (stdin close), and writing to the closed pipe would throw EPIPE.
-  private settle(id: number, write: ((line: string) => void) | undefined): void {
-    const pending = this.pending.get(id)
-    if (!pending) {
-      return
-    }
-    this.pending.delete(id)
-    if (write) {
-      write(
-        JSON.stringify({
-          jsonrpc: '2.0',
-          id,
-          error: { code: -32800, message: 'Request cancelled' },
-        }) + '\n',
-      )
-    }
-    pending.resolve({ kind: 'cancel' })
+    return resolvePendingResponse(
+      this.pending,
+      response,
+      (pending) => pending.resolve({ kind: 'cancel' }),
+      (pending, response) => {
+        if (response.result?.action === 'accept') {
+          const rawContent = response.result?.content
+          pending.resolve({
+            kind: 'accept',
+            content:
+              rawContent !== null && typeof rawContent === 'object' ? (rawContent as Record<string, unknown>) : null,
+          })
+        } else if (response.result?.action === 'decline') {
+          pending.resolve({ kind: 'decline' })
+        } else {
+          pending.resolve({ kind: 'cancel' })
+        }
+      },
+    )
   }
 
   cancelByRequestId(requestId: number, write?: (line: string) => void): boolean {
-    if (!this.pending.has(requestId)) {
-      return false
-    }
-    this.settle(requestId, write)
-    return true
+    return settlePendingRequest(this.pending, requestId, write, (pending) => pending.resolve({ kind: 'cancel' }))
   }
 
   cancelByToolCallId(toolCallId: string, write?: (line: string) => void): boolean {
-    let cancelled = false
-    for (const [id, pending] of this.pending) {
-      if (pending.toolCallId === toolCallId) {
-        this.settle(id, write)
-        cancelled = true
-      }
-    }
-    return cancelled
+    return (
+      cancelPendingRequests(
+        this.pending,
+        (pending) => pending.toolCallId === toolCallId,
+        write,
+        (pending) => pending.resolve({ kind: 'cancel' }),
+      ) > 0
+    )
   }
 
   cancelForSession(sessionId: string, write?: (line: string) => void): number {
-    let count = 0
-    for (const [id, pending] of Array.from(this.pending.entries())) {
-      if (pending.sessionId !== sessionId) {
-        continue
-      }
-      this.settle(id, write)
-      count++
-    }
-    return count
+    return cancelPendingRequestsForSession(this.pending, sessionId, write, (pending) =>
+      pending.resolve({ kind: 'cancel' }),
+    )
   }
 }

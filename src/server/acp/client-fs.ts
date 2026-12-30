@@ -27,6 +27,78 @@ export function takePendingResponse<T>(pending: Map<number, T>, response: { id?:
   return entry
 }
 
+export function resolvePendingResponse<
+  TEntry extends { sessionId: string },
+  R extends { id?: unknown; error?: unknown },
+>(
+  pending: Map<number, TEntry>,
+  response: R,
+  onError: (entry: TEntry) => void,
+  onResult: (entry: TEntry, response: R) => void,
+): boolean {
+  const entry = takePendingResponse(pending, response)
+  if (entry === undefined) {
+    return false
+  }
+  if (response.error !== undefined && response.error !== null) {
+    onError(entry)
+  } else {
+    onResult(entry, response)
+  }
+  return true
+}
+
+export function settlePendingRequest<TEntry extends { sessionId: string }>(
+  pending: Map<number, TEntry>,
+  id: number,
+  write: ((line: string) => void) | undefined,
+  onSettle: (entry: TEntry) => void,
+): boolean {
+  const entry = pending.get(id)
+  if (entry === undefined) {
+    return false
+  }
+  pending.delete(id)
+  if (write) {
+    write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32800, message: 'Request cancelled' },
+      }) + '\n',
+    )
+  }
+  onSettle(entry)
+  return true
+}
+
+export function cancelPendingRequests<TEntry extends { sessionId: string }>(
+  pending: Map<number, TEntry>,
+  predicate: (entry: TEntry) => boolean,
+  write: ((line: string) => void) | undefined,
+  onSettle: (entry: TEntry) => void,
+): number {
+  let count = 0
+  for (const [id, entry] of Array.from(pending.entries())) {
+    if (!predicate(entry)) {
+      continue
+    }
+    if (settlePendingRequest(pending, id, write, onSettle)) {
+      count++
+    }
+  }
+  return count
+}
+
+export function cancelPendingRequestsForSession<TEntry extends { sessionId: string }>(
+  pending: Map<number, TEntry>,
+  sessionId: string,
+  write: ((line: string) => void) | undefined,
+  onSettle: (entry: TEntry) => void,
+): number {
+  return cancelPendingRequests(pending, (entry) => entry.sessionId === sessionId, write, onSettle)
+}
+
 interface PendingFsRequest {
   kind: 'read' | 'write'
   sessionId: string
